@@ -385,15 +385,15 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.2" },
-    { name = "ty", marker = "extra == 'dev'", specifier = "==0.0.91" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.6" },
+    { name = "ty", marker = "extra == 'dev'", specifier = "==1.1.0" },
     { name = "zensical", marker = "extra == 'doc'", specifier = ">=0.0.53" },
 ]
 provides-extras = ["all", "dev", "doc"]
 
 [package.metadata.requires-dev]
 ci = [
-    { name = "molcrafts-ci", git = "https://github.com/MolCrafts/molcrafts-ci?rev=3cc26f4ff1b8b6d09365d677c4a05cc8cbb70a76" },
+    { name = "molcrafts-ci", git = "https://github.com/MolCrafts/molcrafts-ci?rev=f545bed45f7b6314d81b926fdb7e819f040eeafd" },
     { name = "molrec", git = "https://github.com/MolCrafts/molrec?rev=5707ec1d49d2049796ef46fb61c0775b986e753a" },
 ]
 
