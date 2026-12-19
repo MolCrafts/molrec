@@ -169,3 +169,6 @@ poetry.toml
 
 # LSP config files
 pyrightconfig.json
+
+# uv: no lock is tracked -- a lock resolved against the sibling ../molpy checkout records that checkout's metadata, not the pin.
+uv.lock

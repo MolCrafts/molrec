@@ -106,8 +106,8 @@ Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/MolCrafts/molrec.git
 cd molrec
-uv sync --locked --extra test
-uv run --locked pytest -q -m "not molrs"
+uv sync --extra test
+uv run pytest -q -m "not molrs"
 ```
 
 These commands run every test that does not need the reference implementation
@@ -119,8 +119,8 @@ which requires a Rust toolchain. The suite then judges molpy as well:
 ```bash
 git clone https://github.com/MolCrafts/molpy.git ../molpy
 git -C ../molpy checkout "$(sed -n 's/^MOLPY_REF=//p' .github/partners.env)"
-uv sync --locked --extra dev
-MOLREC_REQUIRE_MOLRS=1 uv run --locked pytest -q
+uv sync --extra dev
+MOLREC_REQUIRE_MOLRS=1 uv run pytest -q
 ```
 
 ## Conformance

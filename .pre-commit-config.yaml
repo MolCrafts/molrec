@@ -6,7 +6,7 @@
 #
 #   pre-commit  file hygiene + ruff, on the staged files. Cheap: runs in place.
 #   pre-push    the cheap hooks again on --all-files (CI runs them that way),
-#               the partners, the lock, the bare import, the docs build,
+#               the partners, the bare import, the docs build,
 #               and the full suite -- molrs-marked conformance included --
 #               against a molrs wheel built from the resolved commit.
 #
@@ -68,24 +68,14 @@ repos:
         always_run: true
         stages: [pre-push]
 
-      # uv.lock records the molcrafts-molrs metadata the RESOLVED molrs carries,
-      # not the sibling ../molpy's: checked in CI's layout.
-      - id: uv-lock
-        name: "uv.lock is current against the resolved molrs (test.yml)"
-        entry: python3 scripts/partners.py run -- uv lock --check
-        language: system
-        pass_filenames: false
-        files: ^(pyproject\.toml|uv\.lock|\.github/partners\.env)$
-        stages: [pre-push]
-
       - id: bare-import
         name: "molrec imports with no extras (test.yml)"
         entry: >-
           python3 scripts/partners.py run --
-          uv run --isolated --locked --python 3.12 python -c "import molrec"
+          uv run --isolated --python 3.12 python -c "import molrec"
         language: system
         pass_filenames: false
-        files: ^(src/|pyproject\.toml|uv\.lock)
+        files: ^(src/|pyproject\.toml)
         stages: [pre-push]
 
       # Cloudflare Pages builds the site: `pip install ".[docs]"` + zensical.
@@ -103,7 +93,7 @@ repos:
         name: "full suite against the resolved molrs (test.yml)"
         entry: >-
           scripts/hook-run.sh python3 scripts/partners.py run --
-          env MOLREC_REQUIRE_MOLRS=1 MATURIN_PEP517_ARGS=--locked uv run --locked --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
+          env MOLREC_REQUIRE_MOLRS=1 MATURIN_PEP517_ARGS=--locked uv run --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
         language: system
         pass_filenames: false
         always_run: true

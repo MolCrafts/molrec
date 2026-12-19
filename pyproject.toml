@@ -43,12 +43,13 @@ docs = [
 ]
 
 # The reference implementation is the molpy package in the sibling MolCrafts/molpy
-# checkout. The path is relative to this file.
+# checkout, at the commit .github/partners.env pins (MOLPY_REF). The path is
+# relative to this file.
 #
-# uv rebuilds that wheel when the checkout's commit moves. Uncommitted edits
-# in ../molpy need `uv sync --extra dev --reinstall-package molcrafts-molpy`.
+# uv rebuilds it when the checkout's commit moves (molpy's cache-keys). Uncommitted
+# Rust edits in ../molpy need `uv sync --extra dev --reinstall-package molcrafts-molpy`.
 [tool.uv.sources]
-molcrafts-molpy = { path = "../molpy/molpy" }
+molcrafts-molpy = { path = "../molpy/molpy", editable = true }
 
 [tool.hatch.version]
 path = "src/molrec/__init__.py"

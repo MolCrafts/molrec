@@ -4,10 +4,10 @@ mol_project:
   language: python
   stage: experimental
   build:
-    install: "uv sync --locked --extra dev"
+    install: "uv sync --extra dev"
     check: "uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check ."
-    test: "uv run --locked pytest -q"
-    test_single: "uv run --locked pytest -q tests/<file>.py::<test>"
+    test: "uv run pytest -q"
+    test_single: "uv run pytest -q tests/<file>.py::<test>"
   arch:
     style: docs-first
     rules_section: "## Architecture"
@@ -65,21 +65,18 @@ Consumers: molpy, molnex, molexp, molvis, molhub — they adopt the contract.
 
 ## Commands
 
-- Pure suite (no molrs, nothing compiles): `uv run --locked --extra test
+- Pure suite (no molrs, nothing compiles): `uv run --extra test
   pytest -q -m "not molrs"`.
 - Lint: `uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .`.
 - Layout chapter: `docs/layout.md`'s trees are generated from the codecs by
   `scripts/layout_examples.py`; after a codec or layout change run it with
   `--write` (`tests/test_layout_doc.py` fails on drift).
 - Full suite against molrs, exactly as CI runs it (molrs built from the
-  commit `.github/partners.env` declares, in a layout of its own -- never your
+  commit `.github/partners.env` pins, in a layout of its own -- never your
   `../molpy` working tree):
-  `scripts/partners.py run -- env MOLREC_REQUIRE_MOLRS=1 uv run --locked
+  `scripts/partners.py run -- env MOLREC_REQUIRE_MOLRS=1 uv run
   --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q`. It compiles molrs: **only on a build
   machine, never a login node** (the pre-push hook dispatches it for you).
-- Relocking against molrs (when the declared molrs changed its version or
-  its dependencies and `uv lock --check` fails): `scripts/partners.py run -- sh -c
-  'uv lock && cp uv.lock "$PARTNERS_SOURCE/"'`, in a commit of its own.
 
 ## Hooks
 
@@ -93,8 +90,8 @@ a red PR.
 - **pre-push**: the same hygiene hooks on `--all-files` (as test.yml `test / hooks`
   runs them); `scripts/partners.py check` (every partner in
   `.github/partners.env` resolves, no path source CI cannot resolve, no
-  workflow spelling a partner commit of its own); `uv lock --check` and the
-  bare `import molrec`, both against the resolved molrs; the
+  workflow spelling a partner commit of its own); the bare `import molrec`
+  against the resolved molrs; the
   docs build (`zensical build --clean --strict` in a fresh `.[docs]` env, as
   Cloudflare Pages builds it; on docs/src/zensical.toml/pyproject changes);
   and the full suite with `MOLREC_REQUIRE_MOLRS=1` against a molrs wheel
@@ -123,14 +120,16 @@ commit, so moving to a new molcrafts-ci is one commit that changes `CI_REF`
 and every action ref together. `scripts/partners.py` is molrs's wrapper
 (only ruff's formatting differs); resolver logic never grows here.
 
-1. molrs's branch named like the one being built (CI: the pushed branch or a
-   pull request's head branch; locally: the checked-out branch), looked up
-   first on the fork the build comes from (`<owner>/molpy`, where `<owner>`
-   owns the pull request's head repository or the repository CI runs in; in a
-   git hook, the remote being pushed to), then on MolCrafts/molpy;
-2. outside CI only, that branch in the sibling clone `../molpy`, when it has
-   one and neither remote does yet;
-3. MolCrafts/molpy's `dev`.
+`MOLPY_REF` is always a full MolCrafts/molpy commit, used exactly as written:
+no branch name, no same-named-branch matching, no sibling fallback, never a
+floating `dev`. To move molrec onto a newer molpy, bump the pin to the newest
+MolCrafts/molpy `dev` commit, in a commit of its own, and fix whatever the new
+molpy breaks here in the same push. pyproject.toml takes molpy from the
+sibling checkout (`../molpy/molpy`, editable), so a local `uv sync` builds
+whatever `../molpy` has checked out; check it out at `MOLPY_REF` (CI's
+`setup-partners` and the hooks' `partners.py run` fetch exactly that commit).
+No `uv.lock` is tracked: a lock resolved against the sibling checkout records
+that checkout's metadata, not the pin.
 
 A change to the contract between molrec and molrs (molrs's adapter, the
 conformance suite) lands as two pull requests into `dev` that pin each other
@@ -139,17 +138,12 @@ by full commit, never by skipping a gate:
 - molrs's `partners.env` pins `MOLREC_REF` at the molrec commit that carries
   the adapter change;
 - molrec's pins `MOLPY_REF` at the molpy pull request's head (MolCrafts/molpy
-  serves a pull request's commits), in a commit of its own, relocked if the
-  metadata moved.
+  serves a pull request's commits), in a commit of its own.
 
 Merge both once green (never a red one), with merge commits so the pinned
-commits stay on `dev`, then set `MOLPY_REF` back to `dev` on molrec `dev`.
-
-`uv.lock` records molrs's package metadata (version, dependencies), never a
-commit, and every gate is `--locked`; when the declared molrs moves that
-metadata, relock (see Commands). A release (a tag on `master`) names a molrs
-tag or commit as `MOLPY_REF` in its release commit, so it is checked against a
-fixed molpy; `dev` returns to `MOLPY_REF=dev` when `master` is merged back.
+commits stay on `dev`, then bump `MOLPY_REF` on molrec `dev` to the newest
+molpy `dev` commit (the merge). A release (a tag on `master`) is checked
+against the molpy commit `MOLPY_REF` pins in its release commit.
 
 ## Spec hygiene
 
@@ -183,7 +177,7 @@ nothing, so there is no `release.yml` or `nightly.yml`.
 
 | job | feature-branch push to MolCrafts | everything else: any push to a fork, `dev`/`master`/`main`, pull requests, tags, dispatches | upstream only |
 | --- | --- | --- | --- |
-| `test / hooks` | commit hooks on every file, partners, `uv lock --check` | same | — |
+| `test / hooks` | commit hooks on every file, partners | same | — |
 | `test / docs` | zensical `--strict` | same | Cloudflare Pages deploys the site from MolCrafts |
 | `test / python` | fast: `ubuntu-latest` (bare import + the full suite against molrs) | full: Linux, macOS and Windows | — |
 | `test / workflows` | `check-workflows` | same | — |

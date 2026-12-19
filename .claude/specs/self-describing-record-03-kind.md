@@ -105,7 +105,7 @@ created: 2026-10-09
 
 ## Testing strategy
 
-单元测试只放在与 `src/` 镜像的路径，不在 `tests/` 下做端到端。每个测试只打一个方法。模型侧加在既有 `TestRecordModel`；Zarr 侧新增类 `TestZarrRecordCodec`，不改写该文件里已有的函数测试。单测变绿只跑 `uv run --locked pytest -q tests/<file>.py::<test>`。
+单元测试只放在与 `src/` 镜像的路径，不在 `tests/` 下做端到端。每个测试只打一个方法。模型侧加在既有 `TestRecordModel`；Zarr 侧新增类 `TestZarrRecordCodec`，不改写该文件里已有的函数测试。单测变绿只跑 `uv run pytest -q tests/<file>.py::<test>`。
 
 `TestRecordModel`（都经 `RecordModel.model_validate` / `model_dump`）：
 

@@ -9,9 +9,10 @@ name: test
 #         on Linux, macOS and Windows.
 #
 # The suite (the molrs-marked conformance cases included) judges molpy built
-# from the commit .github/partners.env declares (MOLPY_REF, used exactly as
-# written). `test / hooks` runs the commit hooks on every file, the partners
-# check and `uv lock --check`; `test / docs` builds the site as Cloudflare Pages
+# from the commit .github/partners.env pins (MOLPY_REF, a full commit used
+# exactly as written). No uv.lock is tracked: uv resolves against that
+# checkout. `test / hooks` runs the commit hooks on every file and the
+# partners check; `test / docs` builds the site as Cloudflare Pages
 # does (a fresh `.[docs]` install, then zensical --strict). Cloudflare Pages
 # deploys it from MolCrafts itself, so no job here deploys.
 on:
@@ -58,7 +59,6 @@ jobs:
       - uses: MolCrafts/molcrafts-ci/actions/setup-partners@f545bed45f7b6314d81b926fdb7e819f040eeafd
       - run: uvx pre-commit run --all-files --show-diff-on-failure
       - run: python3 scripts/partners.py check
-      - run: uv lock --check
 
   docs:
     name: test / docs
@@ -90,8 +90,8 @@ jobs:
           cache: molpy
           workspaces: ../molpy/molpy -> ../target
       # molrec alone, no extras, must import.
-      - run: uv run --isolated --locked --python 3.12 python -c "import molrec"
-      - run: uv run --locked --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
+      - run: uv run --isolated --python 3.12 python -c "import molrec"
+      - run: uv run --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
 
   # Every workflow against the CI scheme: MolCrafts/molcrafts-ci/actions/check-workflows.
   workflow-policy:
