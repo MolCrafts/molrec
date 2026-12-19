@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run the shared dependency resolver at the commit declared in partners.env."""
+"""Run the shared dependency resolver at the version declared in partners.env."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,8 +19,8 @@ def main() -> int:
         if line and not line.startswith("#")
     )
     ref = values["CI_REF"]
-    if len(ref) != 40 or any(c not in "0123456789abcdef" for c in ref):
-        raise ValueError("CI_REF must pin a full molcrafts-ci commit")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40}", ref):
+        raise ValueError("CI_REF must name a molcrafts-ci release such as v0.3.0")
     package = f"molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@{ref}"
     names = subprocess.run(
         ["git", "rev-parse", "--local-env-vars"],

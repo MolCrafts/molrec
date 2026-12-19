@@ -10,7 +10,7 @@ hero:
   description: "One standard for heterogeneous molecular records — high information density, FAIR by construction. Systems, snapshots, trajectories, observables, and run logs in a single self-describing package."
   install:
     label: Install
-    command: pip install molrec
+    command: git clone https://github.com/MolCrafts/molrec.git && cd molrec && uv sync --extra test
   badges:
     - img: https://img.shields.io/badge/python-3.12%2B-blue.svg
       href: https://github.com/MolCrafts/molrec

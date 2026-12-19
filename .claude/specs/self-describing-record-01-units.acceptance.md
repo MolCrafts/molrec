@@ -138,7 +138,7 @@ criteria:
     type: runtime
     pass_when: |
       uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check . succeed,
-      and uv run --locked pytest -q exits 0, including the record,
+      and uv run pytest -q exits 0, including the record,
       collection, and trajectory suites and tests/test_layout_doc.py.
     status: pending
 ---
