@@ -96,7 +96,7 @@ created: 2026-10-09
 
 ## Testing strategy
 
-单元测试只打一个模块里的一个函数或方法。模型规则在 `tests/test_core/test_model.py` 的 `TestUnitsModel`，绑定在 `tests/test_core/test_bindings/test_zarr.py` 与 `tests/test_core/test_bindings/test_lmdb.py` 的 `TestColumnUnit`。单测命令是 `uv run --locked pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加端到端测试，也不新写 conformance 用例。`reject-no-units` 仍应拒绝那条带 `x`、`fx` 和 `pe`、却没有单位的集合。
+单元测试只打一个模块里的一个函数或方法。模型规则在 `tests/test_core/test_model.py` 的 `TestUnitsModel`，绑定在 `tests/test_core/test_bindings/test_zarr.py` 与 `tests/test_core/test_bindings/test_lmdb.py` 的 `TestColumnUnit`。单测命令是 `uv run pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加端到端测试，也不新写 conformance 用例。`reject-no-units` 仍应拒绝那条带 `x`、`fx` 和 `pe`、却没有单位的集合。
 
 `TestUnitsModel` 用硬编码的列名和 meta 键，期望 `ValidationError` 或 `require_stated_units` 的 `ValueError` 消息含缺项之名：
 
