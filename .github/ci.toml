@@ -2,6 +2,9 @@
 [env]
 MOLREC_REQUIRE_MOLRS = "1"  # a missing molpy fails the conformance check
 MATURIN_PEP517_ARGS = "--locked"
+# molpy's release profile (codegen-units 1, LTO) is for the published wheel.
+CARGO_PROFILE_RELEASE_LTO = "false"
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
 
 [tools]
 python = "3.12"
