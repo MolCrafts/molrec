@@ -1,21 +1,8 @@
-# Managed by prek / pre-commit: `prek install` (installs both hook types).
-# CI parity: every job in .github/workflows/test.yml has a hook here, running
-# the same command against the same molpy commit (scripts/partners.py runs
-# molcrafts-ci's resolver on .github/partners.env, whose MOLPY_REF is used
-# exactly as declared).
-#
-#   pre-commit  file hygiene + ruff, on the staged files. Cheap: runs in place.
-#   pre-push    the cheap hooks again on --all-files (CI runs them that way),
-#               the partners, the bare import, the docs build,
-#               and the full suite -- molrs-marked conformance included --
-#               against a molrs wheel built from the resolved commit.
-#
-# Heavy entries go through scripts/hook-run.sh, which hands them to
-# $MOLCRAFTS_HOOK_RUNNER (a compute node on the MolCrafts cluster) when set and
-# runs them in place otherwise. See "Hooks" in CLAUDE.md. Never --no-verify.
+# On commit: the staged files. On push: the pushed files, then the checks of
+# .github/ci.toml that the push affects. master tests everything.
 
 default_install_hook_types: [pre-commit, pre-push]
-default_stages: [pre-commit]
+default_stages: [pre-commit, pre-push]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -32,69 +19,19 @@ repos:
       - id: check-toml
       - id: check-json
 
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.5
+    hooks:
+      - id: ruff-format
+      - id: ruff-check
+
   - repo: local
     hooks:
-      # test.yml's `test / workflows`: every workflow against the CI scheme,
-      # with the validator CI runs (CI_REF in .github/partners.env).
-      - id: workflows
-        name: "check-workflows (test.yml)"
-        entry: bash -c 'ref=$(sed -n "s/^CI_REF=//p" .github/partners.env); d=$(mktemp -d); trap "rm -rf $d" EXIT; git -C "$d" init -q; git -C "$d" fetch -q --depth 1 https://github.com/MolCrafts/molcrafts-ci "$ref"; git -C "$d" checkout -q FETCH_HEAD; env -u VIRTUAL_ENV uv run -q --no-project --script "$d/actions/check-workflows/check_workflows.py" .'
-        language: system
-        pass_filenames: false
-        files: ^\.github/workflows/
-
-      - id: ci-lint
-        name: "ruff format + ruff (test.yml)"
-        entry: bash -c 'uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .'
+      - id: molci
+        name: molci push
+        entry: molci push
         language: system
         pass_filenames: false
         always_run: true
-
-      # test.yml (`test / hooks`) runs the hooks above on every file; a commit only
-      # sees the staged ones (an untouched file with no final newline slips by).
-      - id: all-files
-        name: "pre-commit hooks on --all-files (test.yml)"
-        entry: uvx pre-commit run --all-files --hook-stage pre-commit --show-diff-on-failure
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-
-      - id: partners
-        name: "partners resolve; path sources resolve in CI"
-        entry: python3 scripts/partners.py check
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-
-      - id: bare-import
-        name: "molrec imports with no extras (test.yml)"
-        entry: >-
-          python3 scripts/partners.py run --
-          uv run --isolated --python 3.12 python -c "import molrec"
-        language: system
-        pass_filenames: false
-        files: ^(src/|pyproject\.toml)
-        stages: [pre-push]
-
-      # Cloudflare Pages builds the site: `pip install ".[docs]"` + zensical.
-      - id: docs
-        name: "docs build (test.yml, Cloudflare Pages)"
-        entry: uv run --isolated --no-project --python 3.12 --with '.[docs]' zensical build --clean --strict
-        language: system
-        pass_filenames: false
-        files: ^(docs/|zensical\.toml|pyproject\.toml|src/)
-        stages: [pre-push]
-
-      # test.yml: the whole suite, molrs-marked conformance included, with
-      # molrs built from the resolved commit. Compiles molrs.
-      - id: ci-test
-        name: "full suite against the resolved molrs (test.yml)"
-        entry: >-
-          scripts/hook-run.sh python3 scripts/partners.py run --
-          env MOLREC_REQUIRE_MOLRS=1 MATURIN_PEP517_ARGS=--locked uv run --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
-        language: system
-        pass_filenames: false
-        always_run: true
+        verbose: true
         stages: [pre-push]

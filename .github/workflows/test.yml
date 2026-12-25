@@ -1,123 +1,15 @@
+# Tests pull requests from forks, and everything on master. The checks are in
+# .github/ci.toml, the scheme in MolCrafts/molcrafts-ci/docs/ci.md.
 name: test
-
-# Every check molrec has, in one workflow, in two tiers (`test / context`
-# decides):
-#
-#   fast  a feature-branch push to MolCrafts: the suite on Linux.
-#   full  every push to a fork (proven before its pull request), dev, master
-#         and main on MolCrafts, pull requests, tags and dispatches: the suite
-#         on Linux, macOS and Windows.
-#
-# The suite (the molrs-marked conformance cases included) judges molpy built
-# from the commit .github/partners.env pins (MOLPY_REF, a full commit used
-# exactly as written). No uv.lock is tracked: uv resolves against that
-# checkout. `test / hooks` runs the commit hooks on every file and the
-# partners check; `test / docs` builds the site as Cloudflare Pages
-# does (a fresh `.[docs]` install, then zensical --strict). Cloudflare Pages
-# deploys it from MolCrafts itself, so no job here deploys.
 on:
   push:
-    branches: ["**"]
+    branches: [master]
   pull_request:
-    branches: [dev, master, main]
+    branches: [dev, master]
   workflow_dispatch:
-
 permissions:
   contents: read
-
-# One group per file, workflow, event and ref; only a feature ref cancels its superseded runs.
-concurrency:
-  group: test-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/dev","refs/heads/master"]'), github.ref) && !startsWith(github.ref, 'refs/tags/') }}
-
-defaults:
-  run:
-    shell: bash
-
-env:
-  MOLREC_REQUIRE_MOLRS: "1"
-  # The molrs wheel uv builds is --locked against molrs's Cargo.lock.
-  MATURIN_PEP517_ARGS: --locked
-
 jobs:
-  # Where this run happens, decided once: MolCrafts/molcrafts-ci/actions/ci-context.
-  context:
-    permissions:
-      contents: read
-    name: test
-    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@f545bed45f7b6314d81b926fdb7e819f040eeafd
-
-  hooks:
-    name: test / hooks
-    needs: context
-    # A pull request inside a fork was already run by its push.
-    if: needs.context.outputs.skip-pr != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      - uses: MolCrafts/molcrafts-ci/actions/setup-partners@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      - run: uvx pre-commit run --all-files --show-diff-on-failure
-      - run: python3 scripts/partners.py check
-
-  docs:
-    name: test / docs
-    needs: context
-    if: needs.context.outputs.skip-pr != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      - run: uv run --isolated --no-project --python 3.12 --with '.[docs]' zensical build --clean --strict
-
-  python:
-    name: test / python (ubuntu-latest)
-    needs: context
-    if: needs.context.outputs.skip-pr != 'true'
-    runs-on: ubuntu-latest
-    steps: &python-steps
-      - uses: actions/checkout@v7
-      - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      - uses: MolCrafts/molcrafts-ci/actions/setup-partners@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      # molpy/rust-toolchain.toml pins the compiler that builds the molpy wheel.
-      - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
-        with:
-          toolchain-dir: ../molpy
-          cache: molpy
-          workspaces: ../molpy/molpy -> ../target
-      # molrec alone, no extras, must import.
-      - run: uv run --isolated --python 3.12 python -c "import molrec"
-      - run: uv run --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q
-
-  # Every workflow against the CI scheme: MolCrafts/molcrafts-ci/actions/check-workflows.
-  workflow-policy:
-    name: test / workflows
-    needs: context
-    if: needs.context.outputs.skip-pr != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: MolCrafts/molcrafts-ci/actions/check-workflows@f545bed45f7b6314d81b926fdb7e819f040eeafd
-
-  # macOS and Windows start once every Linux job passed.
-  python-ports:
-    name: test / python (${{ matrix.os }})
-    needs: [context, hooks, docs, python, workflow-policy]
-    if: needs.context.outputs.skip-pr != 'true' && needs.context.outputs.tier == 'full'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    steps: *python-steps
-
-  result:
-    name: test / result
-    needs: [context, hooks, docs, python, workflow-policy, python-ports]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every job succeeded or was skipped
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: echo "$RESULTS" | jq -e 'all(.[]; . == "success" or . == "skipped")'
+  test:
+    uses: MolCrafts/molcrafts-ci/.github/workflows/ci.yml@v1
+    secrets: inherit

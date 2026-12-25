@@ -1,0 +1,37 @@
+# The checks of this repository: MolCrafts/molcrafts-ci/docs/ci.md.
+[env]
+MOLREC_REQUIRE_MOLRS = "1"  # a missing molpy fails the conformance check
+MATURIN_PEP517_ARGS = "--locked"
+
+[tools]
+python = "3.12"
+
+# The reference implementation, a full commit and never a branch: see
+# "Partners" in CLAUDE.md. pyproject.toml takes it from ../molpy.
+[partners]
+molpy = "MolCrafts/molpy@5381bd51a4aa84369169a8f40a1009435fadb6ba"
+
+# Without extras molrec must import. The suite compiles nothing.
+[check.test]
+paths = ["src/*", "tests/*", "docs/*", "schema/*", "fixtures/*", "scripts/*", "pyproject.toml"]
+os = ["linux", "macos", "windows"]
+run = [
+  "uv run --isolated --no-project --with . --refresh-package molrec python -c 'import molrec'",
+  "uv run --isolated --no-project --with-editable '.[test]' python -X warn_default_encoding -m pytest -q -m 'not molrs'",
+]
+
+# The tests that judge molpy, built from the partner checkout.
+[check.conformance]
+stage = "master"
+os = ["linux", "macos", "windows"]
+rust = true
+run = "uv run --extra dev python -X warn_default_encoding -m pytest -q -m molrs"
+
+# A fresh install, as Cloudflare Pages builds the site.
+[check.docs]
+stage = "master"
+run = "uv run --isolated --no-project --with '.[docs]' zensical build --clean --strict"
+
+[check.lint]
+stage = "master"
+run = "uvx pre-commit run --all-files --show-diff-on-failure"

@@ -71,63 +71,36 @@ Consumers: molpy, molnex, molexp, molvis, molhub — they adopt the contract.
 - Layout chapter: `docs/layout.md`'s trees are generated from the codecs by
   `scripts/layout_examples.py`; after a codec or layout change run it with
   `--write` (`tests/test_layout_doc.py` fails on drift).
-- Full suite against molrs, exactly as CI runs it (molrs built from the
-  commit `.github/partners.env` pins, in a layout of its own -- never your
-  `../molpy` working tree):
-  `scripts/partners.py run -- env MOLREC_REQUIRE_MOLRS=1 uv run
-  --python 3.12 --extra dev python -X warn_default_encoding -m pytest -q`. It compiles molrs: **only on a build
-  machine, never a login node** (the pre-push hook dispatches it for you).
+- Conformance of molrs, as `master` runs it: `molci check conformance`. It
+  compiles the `../molpy` checkout: **only on a build machine, never a login
+  node**.
 
 ## Hooks
 
-`prek install` (or `pre-commit install`) installs both hook types from
-`.pre-commit-config.yaml`; every CI job has a hook running the same command.
+Install the hooks once per clone, and `molci` once per machine:
+
+```bash
+uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@v1"
+uvx pre-commit install
+```
+
+- **commit** (staged files): file hygiene and ruff.
+- **push**: the bare `import molrec` and the pure suite, when the push affects
+  them. Nothing compiles, but `molci` wants the `../molpy` checkout to exist
+  (`molci partners` clones it).
+
 **Never `git commit --no-verify` / `git push --no-verify`**, and never merge
 a red PR.
 
-- **pre-commit** (staged files, cheap, in place): file hygiene
-  (whitespace, EOF, yaml/toml/json, merge markers, large files) and ruff.
-- **pre-push**: the same hygiene hooks on `--all-files` (as test.yml `test / hooks`
-  runs them); `scripts/partners.py check` (every partner in
-  `.github/partners.env` resolves, no path source CI cannot resolve, no
-  workflow spelling a partner commit of its own); the bare `import molrec`
-  against the resolved molrs; the
-  docs build (`zensical build --clean --strict` in a fresh `.[docs]` env, as
-  Cloudflare Pages builds it; on docs/src/zensical.toml/pyproject changes);
-  and the full suite with `MOLREC_REQUIRE_MOLRS=1` against a molrs wheel
-  built from the resolved commit.
-- **Dispatch:** the full suite compiles molrs, so its entry goes through
-  `scripts/hook-run.sh`, which hands the command to `$MOLCRAFTS_HOOK_RUNNER`
-  when that is set and it is not already inside a Slurm job. On the MolCrafts
-  cluster the shared `core.hooksPath` sets it to `.build-alloc/hookrun`, which
-  runs the command on a compute node (allocation `$USER-hooks`; fails after
-  20 min without a node, never passes). Everything else runs in place, so a
-  commit never waits for Slurm. Elsewhere nothing sets the variable and every
-  hook runs locally. `$MOLCRAFTS_PARTNER_CACHE`, when set, keeps the molrs
-  checkout and its build between pushes.
-
 ## Partners
 
-`.github/partners.env` declares each partner (`MOLPY_REPOSITORY`,
-`MOLPY_REF`) and the molcrafts-ci commit that resolves them (`CI_REF`, a full
-SHA). The resolver is molcrafts-ci's `molcrafts_ci.partners`, one
-implementation for CI and the hooks: the workflows reach it through
-`MolCrafts/molcrafts-ci/actions/setup-partners@<CI_REF>` (into `../molpy`),
-the hooks through `scripts/partners.py`, a thin wrapper that runs it at
-`CI_REF` (`check`, `fetch`, `run --`). `partners.py check` fails when a
-workflow's `uses: MolCrafts/molcrafts-ci/actions/...@` names any other
-commit, so moving to a new molcrafts-ci is one commit that changes `CI_REF`
-and every action ref together. `scripts/partners.py` is molrs's wrapper
-(only ruff's formatting differs); resolver logic never grows here.
-
-`MOLPY_REF` is always a full MolCrafts/molpy commit, used exactly as written:
-no branch name, no same-named-branch matching, no sibling fallback, never a
-floating `dev`. To move molrec onto a newer molpy, bump the pin to the newest
-MolCrafts/molpy `dev` commit, in a commit of its own, and fix whatever the new
-molpy breaks here in the same push. pyproject.toml takes molpy from the
-sibling checkout (`../molpy/molpy`, editable), so a local `uv sync` builds
-whatever `../molpy` has checked out; check it out at `MOLPY_REF` (CI's
-`setup-partners` and the hooks' `partners.py run` fetch exactly that commit).
+`[partners]` in `.github/ci.toml` pins molpy, always at a full MolCrafts/molpy
+commit, never a branch. CI checks it out into `../molpy`; locally `molci
+partners` does so when there is no checkout yet, and an existing one is used as
+it is. pyproject.toml takes molpy from there (`../molpy/molpy`, editable), so a
+local `uv sync` builds whatever `../molpy` has checked out. To move molrec onto a
+newer molpy, bump the pin to the newest MolCrafts/molpy `dev` commit, in a commit
+of its own, and fix whatever the new molpy breaks here in the same push.
 No `uv.lock` is tracked: a lock resolved against the sibling checkout records
 that checkout's metadata, not the pin.
 
@@ -135,15 +108,14 @@ A change to the contract between molrec and molrs (molrs's adapter, the
 conformance suite) lands as two pull requests into `dev` that pin each other
 by full commit, never by skipping a gate:
 
-- molrs's `partners.env` pins `MOLREC_REF` at the molrec commit that carries
-  the adapter change;
-- molrec's pins `MOLPY_REF` at the molpy pull request's head (MolCrafts/molpy
-  serves a pull request's commits), in a commit of its own.
+- molpy pins the molrec commit that carries the adapter change;
+- molrec pins the molpy pull request's head (MolCrafts/molpy serves a pull
+  request's commits), in a commit of its own.
 
 Merge both once green (never a red one), with merge commits so the pinned
-commits stay on `dev`, then bump `MOLPY_REF` on molrec `dev` to the newest
+commits stay on `dev`, then bump the pin on molrec `dev` to the newest
 molpy `dev` commit (the merge). A release (a tag on `master`) is checked
-against the molpy commit `MOLPY_REF` pins in its release commit.
+against the molpy commit that its release commit pins.
 
 ## Spec hygiene
 
@@ -170,26 +142,13 @@ against the molpy commit `MOLPY_REF` pins in its release commit.
 
 ## CI
 
-One workflow, `test.yml`. Every push of any branch runs it, on a fork as on
-MolCrafts. A pull request into `dev`, `master` or `main` runs it again, except
-one inside a fork (its push already ran the full tier). molrec publishes
-nothing, so there is no `release.yml` or `nightly.yml`.
+A push runs the quick checks of `.github/ci.toml` (see Hooks). `master` runs every
+check on Linux, then the suite and the conformance tests on macOS and Windows; a
+pull request from a fork gets the push checks on Linux. The scheme is described in
+[molcrafts-ci](https://github.com/MolCrafts/molcrafts-ci/blob/dev/docs/ci.md).
+Cloudflare Pages deploys the site; molrec publishes nothing, so there is no
+`release.yml`.
 
-| job | feature-branch push to MolCrafts | everything else: any push to a fork, `dev`/`master`/`main`, pull requests, tags, dispatches | upstream only |
-| --- | --- | --- | --- |
-| `test / hooks` | commit hooks on every file, partners | same | — |
-| `test / docs` | zensical `--strict` | same | Cloudflare Pages deploys the site from MolCrafts |
-| `test / python` | fast: `ubuntu-latest` (bare import + the full suite against molrs) | full: Linux, macOS and Windows | — |
-| `test / workflows` | `check-workflows` | same | — |
-| `test / result` | every job above succeeded or was skipped | same | — |
-
-So a fork branch gets the full tier on its push: push to your fork, wait for
-green, then open the pull request into MolCrafts `dev`. The `ci` (`dev` and
-the default branch) ruleset requires only `test / result`; `protect-master`
-blocks deletion and force-pushes. The first job, `test / context`, calls
-`MolCrafts/molcrafts-ci/.github/workflows/context.yml@<CI_REF>`, which decides
-the tier, fork vs upstream and the pull-request dedup; the other
-jobs read its outputs. Shared setup is molcrafts-ci's
-`MolCrafts/molcrafts-ci/actions/<name>@<CI_REF>` (`setup-rust`,
-`setup-python`, `setup-partners`), every ref the full `CI_REF` commit from
-`.github/partners.env` (see Partners).
+The `ci` ruleset (`dev` and the default branch) requires only `test / result`,
+which is skipped, and so passes, on a pull request from this repository.
+`protect-master` blocks deletion and force-pushes.
