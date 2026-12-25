@@ -113,12 +113,12 @@ uv run pytest -q -m "not molrs"
 These commands run every test that does not need the reference implementation
 and compile nothing. The `dev` extra adds
 [molpy](https://github.com/MolCrafts/molpy), built from a checkout at
-`../molpy` of the revision recorded as `MOLPY_REF` in `.github/partners.env`,
-which requires a Rust toolchain. The suite then judges molpy as well:
+`../molpy` of the revision that `.github/ci.toml` pins, which requires a Rust
+toolchain. The suite then judges molpy as well. `molci partners` makes that
+checkout ([molci](https://github.com/MolCrafts/molcrafts-ci)):
 
 ```bash
-git clone https://github.com/MolCrafts/molpy.git ../molpy
-git -C ../molpy checkout "$(sed -n 's/^MOLPY_REF=//p' .github/partners.env)"
+molci partners
 uv sync --extra dev
 MOLREC_REQUIRE_MOLRS=1 uv run pytest -q
 ```
@@ -185,13 +185,13 @@ jobs belongs to [molhub](https://github.com/MolCrafts/molhub).
 - [`tests`](tests): Tests of the package, and the adapter for molpy
 - [`regressions`](regressions): Standalone scripts that exercise one part of
   the contract with the public models
-- [`scripts`](scripts): Generator of the layout chapter and the helpers used by
-  the Git hooks
+- [`scripts`](scripts): Generator of the layout chapter
 
 ## Contributing
 
-Changes are submitted as pull requests against the `dev` branch. The checks
-that CI runs are installed as Git hooks with `pre-commit install`. A change to
+Changes are submitted as pull requests against the `dev` branch. The checks are
+listed in `.github/ci.toml`; the quick ones run as Git hooks, installed with
+`uvx pre-commit install`, the rest on `master`. A change to
 the contract updates the prose in `docs/spec`, the models in
 `src/molrec/core/model.py` and the schemas generated from them with
 `python -m molrec.schema_export schema`.

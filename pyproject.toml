@@ -43,7 +43,7 @@ docs = [
 ]
 
 # The reference implementation is the molpy package in the sibling MolCrafts/molpy
-# checkout, at the commit .github/partners.env pins (MOLPY_REF). The path is
+# checkout, at the commit .github/ci.toml pins. The path is
 # relative to this file.
 #
 # uv rebuilds it when the checkout's commit moves (molpy's cache-keys). Uncommitted
