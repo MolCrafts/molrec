@@ -15,6 +15,7 @@ import json
 import numpy as np
 import pytest
 
+from molrec.core.bindings import lmdb as binding
 from molrec.core.bindings.lmdb import (
     FRAME_PREFIX,
     META_KEY,
@@ -67,6 +68,48 @@ def _collection() -> CollectionModel:
         meta=CollectionMetaModel(units={"length": "angstrom", "energy": "kcal/mol"}),
         records=[RecordModel(meta=MetaModel(), trajectory=trajectory)],
     )
+
+
+@pytest.mark.parametrize("factory", [binding.LmdbCollectionBinding, binding.LmdbTrajectoryBinding])
+class TestLmdbHost:
+    """docs/spec/lmdb.md, The file: only 64-bit little-endian hosts."""
+
+    @pytest.mark.parametrize("host", [(4, "little"), (8, "big"), (4, "big")])
+    def test_refuses_before_open_or_clear(self, tmp_path, monkeypatch, factory, host):
+        import lmdb
+
+        backend = factory()
+        target = tmp_path / "existing"
+        storage = backend.new_storage(target)
+        storage.path.write_bytes(b"original")
+        lock = tmp_path / "existing.mrec.lmdb-lock"
+        lock.write_bytes(b"lock")
+        collection = _collection()
+        model = collection if backend.module == "collection" else collection.records[0].trajectory
+
+        monkeypatch.setattr(binding, "_HOST", host)
+        monkeypatch.setattr(lmdb, "open", lambda *a, **kw: pytest.fail("native open reached"))
+        with pytest.raises(RuntimeError, match="64-bit little-endian"):
+            backend.codec().read(storage)
+        with pytest.raises(RuntimeError, match="64-bit little-endian"):
+            storage.open(write=True)
+        with pytest.raises(RuntimeError, match="64-bit little-endian"):
+            backend.codec().write(model, storage)
+        with pytest.raises(RuntimeError, match="64-bit little-endian"):
+            backend.new_storage(target)
+        assert storage.path.read_bytes() == b"original"
+        assert lock.read_bytes() == b"lock"
+
+    def test_supported_host_round_trip(self, tmp_path, monkeypatch, factory):
+        monkeypatch.setattr(binding, "_HOST", (8, "little"))
+        backend = factory()
+        storage = backend.new_storage(tmp_path / "supported")
+        collection = _collection()
+        model = collection if backend.module == "collection" else collection.records[0].trajectory
+        backend.codec().write(model, storage)
+        result = backend.codec().read(storage)
+        trajectory = result.records[0].trajectory if backend.module == "collection" else result
+        assert trajectory.step == [0, 1, 2]
 
 
 class TestLmdbCollectionCodec:
