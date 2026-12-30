@@ -42,7 +42,22 @@ Current execution phase, independent of lifecycle state (e.g. `train`,
 `epoch`, `global_step`
 
 Reserved counters: non-negative JSON integers. Extra counters go under
-`status.progress`, an object of named numbers.
+`status.progress`, an object of named numbers. Progress values may be
+negative or fractional. Booleans, strings and non-finite values are invalid
+for both counters and progress. Write a counter as `2`, never `2.0`.
+Omit unset `epoch`, `global_step` and `progress` keys. Explicit `null` is invalid.
+
+The Python model checks these types when validating a document, including
+one read from Zarr record attributes. For example,
+
+```python
+from molrec.core.model import StatusModel
+
+status = StatusModel.model_validate_json(
+    '{"state":"running","epoch":0,"global_step":2,"progress":{"delta":-0.25}}'
+)
+assert status.progress == {"delta": -0.25}
+```
 
 `message`
 
@@ -53,6 +68,19 @@ Free text for a human.
 [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamps **with an
 explicit offset** (`Z` or `±hh:mm`); a timestamp without one names no
 instant and is not valid here.
+
+The Python models preserve the original spelling, including fractional
+seconds and lowercase `t` or `z`. The same rule applies to `meta.created_at`.
+Use `+02:00` for a two-hour offset. The models reject `+02`, `+0200` and
+`+02:00:00`. Hours range from 00 to 23 and minutes from 00 to 59.
+
+```python
+from molrec.core.model import MetaModel, StatusModel
+
+meta = MetaModel(created_at="2026-08-04T00:00:00Z")
+status = StatusModel(state="running", started_at="2026-08-04t02:00:00.50+02:00")
+assert status.started_at == "2026-08-04t02:00:00.50+02:00"
+```
 
 `error`
 

@@ -17,7 +17,7 @@ children:
 
 ```text
 tour.mrec/          the root group; its attributes: {}
- \-- meta/          document         attributes: creator, created_at, units
+ \-- meta/          document         attributes: creator, created_at, modules, units
  \-- system/        frame-shaped     attributes: smiles, total_charge, _meta_types
  |                                   children:   atoms/, bonds/, angles/, dihedrals/
  \-- frame/         frame-shaped     attributes: smiles, total_charge, units,

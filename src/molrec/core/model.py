@@ -19,8 +19,9 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
+from types import NoneType
 from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
@@ -29,15 +30,18 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    NonNegativeInt,
+    InstanceOf,
     PrivateAttr,
+    StrictFloat,
     StrictInt,
     TypeAdapter,
     ValidationInfo,
     WithJsonSchema,
+    field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from molrec import jsonvalue
 from molrec.arrays import NdArray, arrays_equal, arrays_identical
@@ -1717,18 +1721,69 @@ class ModuleModel(DocumentModel):
     spec: str | None = None
 
 
+# UTC insertion dates from IERS Bulletin C (tzdata leapseconds).
+# Extend when the IERS announces another positive leap second.
+_LEAP_SECOND_DATES = frozenset(
+    [
+        "1972-06-30",
+        "1972-12-31",
+        "1973-12-31",
+        "1974-12-31",
+        "1975-12-31",
+        "1976-12-31",
+        "1977-12-31",
+        "1978-12-31",
+        "1979-12-31",
+        "1981-06-30",
+        "1982-06-30",
+        "1983-06-30",
+        "1985-06-30",
+        "1987-12-31",
+        "1989-12-31",
+        "1990-12-31",
+        "1992-06-30",
+        "1993-06-30",
+        "1994-06-30",
+        "1995-12-31",
+        "1997-06-30",
+        "1998-12-31",
+        "2005-12-31",
+        "2008-12-31",
+        "2012-06-30",
+        "2015-06-30",
+        "2016-12-31",
+    ]
+)
+
+
 def _rfc3339(value: str) -> str:
     """An RFC 3339 timestamp with an explicit offset, kept as written."""
+    # fromisoformat also accepts short offsets and normalizes overflowing minutes.
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+        r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+        value,
+        re.ASCII,
+    ):
+        raise ValueError(f"{value!r} is not an RFC 3339 timestamp with an explicit offset")
     try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
-    except ValueError:
+        stamp = value.replace("z", "Z")
+        if stamp[17:19] == "60":
+            # datetime can represent the preceding second. Check it in UTC.
+            utc = datetime.fromisoformat(stamp[:17] + "59" + stamp[19:]).astimezone(UTC)
+            if (utc.hour, utc.minute) != (
+                23,
+                59,
+            ) or utc.date().isoformat() not in _LEAP_SECOND_DATES:
+                raise ValueError
+        else:
+            datetime.fromisoformat(stamp)
+    except (ValueError, OverflowError):
         raise ValueError(f"{value!r} is not an RFC 3339 timestamp") from None
-    if "T" not in value.upper() or moment.tzinfo is None:
-        raise ValueError(f"{value!r} names no instant: RFC 3339 needs a date, a time and an offset")
     return value
 
 
-#: An instant: RFC 3339 with an explicit offset (``Z`` or ``+hh:mm``).
+#: An instant: RFC 3339 with an explicit offset (``Z`` or ``±hh:mm``).
 Timestamp = Annotated[
     str,
     AfterValidator(_rfc3339),
@@ -1798,25 +1853,42 @@ class ErrorModel(DocumentModel):
     traceback: str | None = None
 
 
+# None represents omission in Python only. Defaults bypass field validation.
+_Counter = Annotated[StrictInt, Field(ge=0)] | SkipJsonSchema[None]
+# StrictFloat alone accepts Python objects with __float__, including numpy booleans.
+_ProgressFloat = Annotated[InstanceOf[StrictFloat], Field(allow_inf_nan=False)]
+
+
 class StatusModel(DocumentModel):
     """The lifecycle document (``docs/spec/status.md``). ``state`` is required
-    whenever the section exists; the other named keys are typed, and every key
-    a producer adds is preserved as given."""
+    whenever the section exists. Both counters take non-negative integers.
+    Progress maps names to integers or finite floats. Neither counters nor
+    progress accept nulls, booleans or strings. Producer keys are preserved."""
 
     state: str
     stage: str | None = None
-    epoch: NonNegativeInt | None = None
-    global_step: NonNegativeInt | None = None
-    progress: dict[str, StrictInt | float] | None = None
+    epoch: _Counter = Field(default_factory=NoneType)
+    global_step: _Counter = Field(default_factory=NoneType)
+    progress: dict[str, StrictInt | _ProgressFloat] | SkipJsonSchema[None] = Field(
+        default_factory=NoneType
+    )
     message: str | None = None
     started_at: Timestamp | None = None
     updated_at: Timestamp | None = None
     finished_at: Timestamp | None = None
     error: ErrorModel | None = None
 
+    @field_validator("epoch", "global_step", "progress")
+    @classmethod
+    def _omit_if_unset(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("omit an unset status field instead of writing null")
+        return value
+
 
 #: The ``method.type`` whose document is a list of stages.
 WORKFLOW_METHOD = "workflow"
+_STANDARD_METHODS = frozenset({"classical", "ml", "electronic_structure", WORKFLOW_METHOD})
 
 
 class EngineModel(DocumentModel):
@@ -1964,12 +2036,16 @@ class MetricsNodeModel(NodeModel):
 
     ``wal`` holds the complete file bytes, including history before the
     watermark in ``attributes["wal"]``. None means absent, b"" means empty.
+    ``wal_only`` means the live directory has no Zarr group metadata yet.
     """
 
     wal: bytes | None = None
+    wal_only: bool = False
 
     @model_validator(mode="after")
     def check_wal_path(self) -> MetricsNodeModel:
+        if self.wal_only and (self.wal is None or self.attributes or self.arrays or self.groups):
+            raise ValueError("WAL-only storage requires a log and no Zarr content")
         for name in (*self.arrays, *self.groups):
             # Zarr treats backslashes as separators and drops empty components.
             first = name.replace("\\", "/").lstrip("/").partition("/")[0]
@@ -2474,11 +2550,24 @@ class RecordModel(BaseModel):
     record is conforming and a reader must not require a frame beside it,
     because frames may embed full blocks including topology.
 
+    For each custom method type, including nested workflow stages, declare
+    the exact type name in ``meta.modules``. Record validation and Zarr reads
+    enforce this rule. A standalone :class:`MethodModel` has no record metadata
+    and preserves custom fields without interpreting them.
+
+    >>> from molrec.core.model import RecordModel
+    >>> record = RecordModel.model_validate({
+    ...     "meta": {"modules": {"docking": {}}},
+    ...     "status": {"state": "running"},
+    ...     "method": {"type": "docking", "description": "screen", "engine": {"name": "dock"}},
+    ... })
+    >>> record.method.type
+    'docking'
+
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
-    -- the catalog document, the dense series and the live WAL of
-    ``docs/spec/metrics.md`` -- is carried verbatim as a
-    :class:`MetricsNodeModel` without replaying events.
+    carries the stored subtree and raw WAL as a :class:`MetricsNodeModel`.
+    For logical events and series in logging order, see :mod:`molrec.metrics`.
     """
 
     model_config = ConfigDict(
@@ -2502,6 +2591,22 @@ class RecordModel(BaseModel):
     method: MethodModel | None = None
     metrics: MetricsNodeModel | None = None
     observables: _observables.ObservablesModel | None = None
+
+    @model_validator(mode="after")
+    def _custom_methods_are_declared(self) -> RecordModel:
+        if self.method is None:
+            return self
+        modules = self.meta.modules or {}
+        pending = [self.method]
+        while pending:
+            method = pending.pop()
+            if method.type == WORKFLOW_METHOD:
+                pending.extend(method.stages.values())
+            elif method.type not in _STANDARD_METHODS and method.type not in modules:
+                raise ValueError(
+                    f"custom method {method.type!r} requires meta.modules.{method.type}"
+                )
+        return self
 
     @model_validator(mode="after")
     def _unknown_sections_are_subtrees(self) -> RecordModel:

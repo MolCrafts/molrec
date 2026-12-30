@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any, ClassVar
 
@@ -30,6 +31,7 @@ from molrec.core.model import (
     META_TAGS,
     META_TYPES_ATTR,
     NUMPY_DTYPE,
+    RESERVED_INDEX_COLUMNS,
     STORED,
     ArrayModel,
     ArrayNodeModel,
@@ -2234,16 +2236,44 @@ class RecordSuite(Suite):
             model=RecordModel(meta=meta, forcefield=round_trip_forcefield()),
         )
 
-        yield Case(
-            id="status-only-record",
-            exercises="meta and status alone are a record: a run, its unknown keys kept",
-            model=RecordModel(
-                meta=meta,
-                status=StatusModel.model_validate(
-                    {"state": "running", "stage": "train", "global_step": 2, "x_note": None}
-                ),
+        run = RecordModel(
+            meta=meta,
+            status=StatusModel.model_validate(
+                {
+                    "state": "running",
+                    "stage": "train",
+                    "epoch": 0,
+                    "global_step": 2,
+                    "progress": {"samples": 64, "delta": -0.25},
+                    "x_note": None,
+                }
             ),
         )
+        yield Case(
+            id="status-only-record",
+            exercises="a run keeps its integer counters, numeric progress and unknown keys",
+            model=run,
+        )
+        for field, kind, value in (
+            ("epoch", "null", None),
+            ("global_step", "null", None),
+            ("progress", "null", None),
+            ("epoch", "float", 2.0),
+            ("global_step", "boolean", True),
+            ("global_step", "string", "2"),
+            ("progress", "boolean", {"samples": False}),
+            ("progress", "string", {"delta": "-0.25"}),
+        ):
+            yield Case(
+                id=f"reject-status-{field}-{kind}",
+                exercises=f"refuse a {kind} in status.{field}",
+                expect_violation="invalid_status_number",
+                backends=("zarr",),
+                model=run,
+                tamper=_edit_attrs(
+                    "status", lambda attrs, key=field, bad=value: {**attrs, key: bad}
+                ),
+            )
 
         yield Case(
             id="method-producer-keys",
@@ -2288,6 +2318,43 @@ class RecordSuite(Suite):
                 ),
             ),
         )
+
+        docking = MethodModel(
+            type="docking",
+            description="score poses",
+            engine=EngineModel(name="dock"),
+            stages={"raw": {"type": "opaque"}},
+        )
+        screen = MethodModel(
+            type="workflow",
+            description="screen",
+            engine=EngineModel(name="molpy"),
+            order=["dock"],
+            stages={"dock": docking},
+        )
+        pipeline = MethodModel(
+            type="workflow",
+            description="run screen",
+            engine=EngineModel(name="molpy"),
+            order=["screen"],
+            stages={"screen": screen},
+        )
+        running = StatusModel(state="running")
+        yield Case(
+            id="method-declared-module",
+            exercises="a declared custom stage keeps its own opaque stages key",
+            model=RecordModel(meta={"modules": {"docking": {}}}, status=running, method=pipeline),
+        )
+        for location, method, metadata in (
+            ("root", docking, meta),
+            ("nested", pipeline, MetaModel(modules={"qm": {}})),
+        ):
+            yield Case(
+                id=f"reject-method-undeclared-{location}",
+                exercises="a custom method requires a module with the same name at any depth",
+                expect_violation="undeclared_module",
+                model=RecordModel.model_construct(meta=metadata, status=running, method=method),
+            )
 
         loss = safe_name("train/loss")
         dense = Case(
@@ -2517,43 +2584,80 @@ def _typed_system() -> FrameModel:
     )
 
 
-def _break_first_frame(storage: Any) -> None:
-    """Rewrite the index so ``first_frame`` is no longer the prefix sum."""
+def _break_index(
+    storage: Any, *, name: str = "first_frame", defect: str = "prefix", bad: Any = 1.5
+) -> None:
+    """Corrupt one declaration or value in the stored records index."""
     from molrec.core.bindings.lmdb import INDEX_BLOCK, INDEX_KEY, decode_frame, encode_frame
 
-    env = storage.open(write=True)
-    try:
-        with env.begin(write=True) as txn:
-            block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
-            first = np.array(block.columns["first_frame"].values, dtype="uint64")
-            first[-1] += 1
-            columns = {
-                **block.columns,
-                "first_frame": ColumnModel(dtype="u64", shape=first.shape, values=first),
-            }
-            txn.put(
-                INDEX_KEY,
-                encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
-            )
-    finally:
-        env.close()
+    if defect in ("count", "shape", "missing-dtype", "null-declaration", "string-dtype"):
+        with _edit_frame(storage, INDEX_KEY) as (blocks, _):
+            records = blocks[INDEX_BLOCK]
+            if defect == "count":
+                records["count"] = bad
+            elif defect == "shape":
+                records["columns"][name]["shape"] = [bad]
+            elif defect == "null-declaration":
+                records["columns"][name] = None
+            elif defect == "string-dtype":
+                records["columns"][name]["dtype"] = "string"
+            else:
+                del records["columns"][name]["dtype"]
+        return
 
-
-def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
-    """Change one system column offset, leaving the payload intact."""
-    from molrec.core.bindings.lmdb import _HEADER, ALIGN, SYSTEM_PREFIX, key
-
-    system_key = key(SYSTEM_PREFIX, 0)
     with storage.open(write=True) as env, env.begin(write=True) as txn:
-        value = txn.get(system_key)
+        block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+        columns = dict(block.columns)
+        column = columns.pop(name)
+        values = column.values.tolist()
+        if defect == "prefix":
+            values[-1] += 1
+            columns[name] = _column("u64", values)
+        elif defect == "false":
+            columns[name] = _column("bool", [False] * block.count)
+        elif defect == "dtype":
+            columns[name] = _column("i64", values)
+        elif defect == "vector":
+            columns[name] = _column(column.dtype, [[v] for v in values])
+        elif defect == "null":
+            columns[name] = _column(column.dtype, values, validity=[False] * block.count)
+        elif defect != "missing":
+            raise ValueError(defect)
+        txn.put(
+            INDEX_KEY,
+            encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
+        )
+
+
+@contextmanager
+def _edit_frame(storage: Any, frame_key: bytes) -> Iterator[tuple[dict[str, Any], bytearray]]:
+    """Edit block declarations and payload bytes while preserving buffer alignment."""
+    from molrec.core.bindings.lmdb import _HEADER, ALIGN
+
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        value = txn.get(frame_key)
         magic, length = _HEADER.unpack_from(value)
         end = _HEADER.size + length
         header = json.loads(value[_HEADER.size : end])
-        header["blocks"]["atoms"]["columns"]["flag"][field] = at
+        payload = bytearray(value[end + (-end) % ALIGN :])
+        yield header["blocks"], payload
         text = json.dumps(header, separators=(",", ":")).encode()
         head = _HEADER.pack(magic, len(text)) + text
-        payload = value[end + (-end) % ALIGN :]
-        txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
+        txn.put(frame_key, head + bytes(-len(head) % ALIGN) + payload)
+
+
+def _break_system_buffer(
+    storage: Any, *, field: str, at: int | float | None = None, bad_byte: int | None = None
+) -> None:
+    """Corrupt a system column's buffer offset or the first byte it points to."""
+    from molrec.core.bindings.lmdb import SYSTEM_PREFIX, key
+
+    with _edit_frame(storage, key(SYSTEM_PREFIX, 0)) as (blocks, payload):
+        column = blocks["atoms"]["columns"]["flag"]
+        if bad_byte is not None:
+            payload[column[field]] = bad_byte
+        else:
+            column[field] = at
 
 
 @REGISTRY.suite
@@ -2976,9 +3080,32 @@ class CollectionSuite(Suite):
             exercises="first_frame is the prefix sum of n_frames; a reader refuses otherwise",
             expect_violation="broken_index",
             backends=("lmdb",),
-            tamper=_break_first_frame,
+            tamper=_break_index,
             model=CollectionModel(meta=meta, records=[record, record]),
         )
+
+        index_defects = [
+            (name, defect, f"a {defect} error in {name}")
+            for name in RESERVED_INDEX_COLUMNS
+            for defect in ("missing", "dtype", "vector", "null")
+        ]
+        for name, defect, reason in (
+            *index_defects,
+            ("n_atoms", "missing-dtype", "a column without a dtype"),
+            ("n_atoms", "null-declaration", "a null column declaration"),
+            ("n_atoms", "string-dtype", "a string dtype without values"),
+            ("n_frames", "shape", "a fractional column dimension"),
+            ("records", "count", "a fractional block count"),
+            ("has_trajectory", "false", "frames for a record without a trajectory"),
+        ):
+            yield Case(
+                id=f"reject-lmdb-index-{name}-{defect}",
+                exercises=f"refuse {reason} in the records index",
+                expect_violation="broken_index",
+                backends=("lmdb",),
+                tamper=partial(_break_index, name=name, defect=defect),
+                model=CollectionModel(meta=meta, records=[record]),
+            )
 
         flag = _column("i32", [1, 0], validity=[True, False])
         masked = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
@@ -2997,6 +3124,25 @@ class CollectionSuite(Suite):
                     exercises=f"refuse a {reason} byte displacement in {field}",
                     expect_violation="bad_offset",
                     backends=("lmdb",),
-                    tamper=partial(_break_buffer_offset, field=field, at=at),
+                    tamper=partial(_break_system_buffer, field=field, at=at),
                     model=collection,
+                )
+
+        for dtype, values, field in (
+            ("bool", [True, False], "offset"),
+            ("i32", [1, 0], "validity"),
+            ("string", ["A", "B"], "validity"),
+        ):
+            flag = _column(dtype, values, validity=[True, False])
+            system = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
+            for bad in (2, 255):
+                yield Case(
+                    id=f"reject-lmdb-{dtype}-{field}-byte-{bad}",
+                    exercises=f"refuse byte {bad} at the {field} of a {dtype} column",
+                    expect_violation="bad_bool_byte",
+                    backends=("lmdb",),
+                    tamper=partial(_break_system_buffer, field=field, bad_byte=bad),
+                    model=CollectionModel(
+                        meta=meta, records=[RecordModel(meta=MetaModel(), system=system)]
+                    ),
                 )

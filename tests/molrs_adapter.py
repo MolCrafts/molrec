@@ -510,6 +510,8 @@ def _to_metrics(node: molrec.core.model.MetricsNodeModel) -> dict[str, Any]:
         "steps": columns("steps"),
         "wall_time": columns("wall_time"),
     }
+    if node.wal_only:
+        section["wal_only"] = True
     if node.wal is not None:
         section["wal"] = node.wal.decode("utf-8")
     return section
@@ -540,6 +542,7 @@ def _from_metrics(section: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "arrays": {},
         "groups": groups,
         "wal": None if wal is None else wal.encode("utf-8"),
+        "wal_only": section.get("wal_only", False),
     }
 
 

@@ -1028,7 +1028,7 @@
       "type": "object"
     },
     "MetricsNodeModel": {
-      "description": "The metrics group and its optional plain file, ``metrics/metrics.jsonl``.\n\n``wal`` holds the complete file bytes, including history before the\nwatermark in ``attributes[\"wal\"]``. None means absent, b\"\" means empty.",
+      "description": "The metrics group and its optional plain file, ``metrics/metrics.jsonl``.\n\n``wal`` holds the complete file bytes, including history before the\nwatermark in ``attributes[\"wal\"]``. None means absent, b\"\" means empty.\n``wal_only`` means the live directory has no Zarr group metadata yet.",
       "properties": {
         "arrays": {
           "additionalProperties": {
@@ -1061,6 +1061,11 @@
           ],
           "default": null,
           "title": "Wal"
+        },
+        "wal_only": {
+          "default": false,
+          "title": "Wal Only",
+          "type": "boolean"
         }
       },
       "title": "MetricsNodeModel",
@@ -1413,20 +1418,12 @@
     },
     "StatusModel": {
       "additionalProperties": true,
-      "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists; the other named keys are typed, and every key\na producer adds is preserved as given.",
+      "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists. Both counters take non-negative integers.\nProgress maps names to integers or finite floats. Neither counters nor\nprogress accept nulls, booleans or strings. Producer keys are preserved.",
       "properties": {
         "epoch": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Epoch"
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
         },
         "error": {
           "anyOf": [
@@ -1453,17 +1450,9 @@
           "title": "Finished At"
         },
         "global_step": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Global Step"
+          "minimum": 0,
+          "title": "Global Step",
+          "type": "integer"
         },
         "message": {
           "anyOf": [
@@ -1478,26 +1467,18 @@
           "title": "Message"
         },
         "progress": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "anyOf": [
-                  {
-                    "type": "integer"
-                  },
-                  {
-                    "type": "number"
-                  }
-                ]
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
               },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Progress"
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Progress",
+          "type": "object"
         },
         "stage": {
           "anyOf": [
@@ -1934,7 +1915,7 @@
       ]
     }
   ],
-  "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\n-- the catalog document, the dense series and the live WAL of\n``docs/spec/metrics.md`` -- is carried verbatim as a\n:class:`MetricsNodeModel` without replaying events.",
+  "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\nFor each custom method type, including nested workflow stages, declare\nthe exact type name in ``meta.modules``. Record validation and Zarr reads\nenforce this rule. A standalone :class:`MethodModel` has no record metadata\nand preserves custom fields without interpreting them.\n\n>>> from molrec.core.model import RecordModel\n>>> record = RecordModel.model_validate({\n...     \"meta\": {\"modules\": {\"docking\": {}}},\n...     \"status\": {\"state\": \"running\"},\n...     \"method\": {\"type\": \"docking\", \"description\": \"screen\", \"engine\": {\"name\": \"dock\"}},\n... })\n>>> record.method.type\n'docking'\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\ncarries the stored subtree and raw WAL as a :class:`MetricsNodeModel`.\nFor logical events and series in logging order, see :mod:`molrec.metrics`.",
   "properties": {
     "forcefield": {
       "anyOf": [
