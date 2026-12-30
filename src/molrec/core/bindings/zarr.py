@@ -1432,30 +1432,24 @@ def _recover_metrics(path: Path) -> None:
     shutil.rmtree(pending)
 
 
-async def _metrics_location(root: zarr.Group) -> str:
-    """Find the committed metrics and check children invisible to Zarr traversal."""
-    name = RECORD_METRICS
-    path = root.store_path / name
-    if await path.is_empty() and not await (root.store_path / _BACKUP).is_empty():
-        name = _BACKUP
-        path = root.store_path / name
+async def _check_wal_children(path: zarr.storage.StorePath) -> None:
+    """Check for reserved paths even when Zarr cannot enumerate the group."""
     # A live log need not have parent metadata. A plain file has no keys
     # below it, even when empty. A Zarr node or descendant does.
     async for child in path.store.list_dir(path.path):
         if child == METRICS_WAL and await (path / child).is_empty():
             continue
         check_reserved_path(child, METRICS_WAL, "the plain metrics WAL")
-    return name
 
 
-def _metrics_node(root: zarr.Group) -> tuple[str, MetricsNodeModel | None]:
-    name = sync(_metrics_location(root))
+def _metrics_node(root: zarr.Group, name: str = RECORD_METRICS) -> MetricsNodeModel | None:
+    sync(_check_wal_children(root.store_path / name))
     if name not in root:
-        return name, None
+        return None
     # The live log is intentionally a plain file beside the Zarr children.
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=r"Object at metrics\.jsonl is not recognized.*")
-        return name, MetricsNodeModel.model_validate(read_node(root[name]))
+        return MetricsNodeModel.model_validate(read_node(root[name]))
 
 
 def _publish_metrics(path: Path, node: NodeModel, *, columns: bool) -> None:
@@ -1492,9 +1486,13 @@ class RecordMetricsWriter:
         meta = MetaModel.model_validate(
             dict(root[RECORD_META].attrs) if RECORD_META in root else {}
         )
-        _, section = _metrics_node(root)
-        _recover_metrics(storage.path / RECORD_METRICS)
-        node = section or NodeModel()
+        path = storage.path / RECORD_METRICS
+        # Validate the directory that recovery will keep before moving any files.
+        name = (
+            _BACKUP if not path.exists() and (storage.path / _BACKUP).exists() else RECORD_METRICS
+        )
+        node = _metrics_node(root, name) or NodeModel()
+        _recover_metrics(path)
         log = MetricWal.record(storage.path, meta=meta)
         wal = log.read(writer=True)
         view = reconcile(node, wal, meta=meta, writer=True)
@@ -1643,7 +1641,10 @@ class ZarrRecordCodec(Codec):
         """
         root = storage.root(mode="r")
         meta = dict(root[RECORD_META].attrs) if RECORD_META in root else {}
-        metrics, section = _metrics_node(root)
+        metrics = RECORD_METRICS
+        if metrics not in root and not sync((root.store_path / _BACKUP).is_empty()):
+            metrics = _BACKUP
+        section = _metrics_node(root, metrics)
         path = root.store_path / metrics / METRICS_WAL
         buffer = sync(path.get())
         raw = buffer.to_bytes() if buffer is not None else None
