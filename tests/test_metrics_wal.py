@@ -97,6 +97,7 @@ def test_recovery(tmp_path, prefix, tail):
     "bad",
     [
         *map(bytes.fromhex, PIN["corrupt_hex"]),
+        b"\x1e",
         b'"scalar"',
         b"false",
         b"{}",
@@ -161,6 +162,15 @@ def test_inconsistent_history(tmp_path, change):
         pytest.fail("opened inconsistent history")
 
 
+def test_record_requires_metadata(tmp_path):
+    with pytest.raises(TypeError):
+        MetricWal.record(tmp_path)
+    for meta in (None, {}):
+        with pytest.raises(TypeError, match="MetaModel"):
+            MetricWal.record(tmp_path, meta=meta)
+    assert not tmp_path.joinpath("metrics").exists()
+
+
 def test_custom_module(tmp_path):
     wal = MetricWal.record(tmp_path, meta=MetaModel())
     declared = MetricWal.record(tmp_path, meta=MetaModel(modules={"histogram": {}}))
@@ -199,6 +209,46 @@ def test_exact_custom_bytes(tmp_path, depth):
     assert wal.path.read_bytes() == expected.encode()
     (restored,) = wal.read().events
     assert restored.value == restored.tags["一"] == value
+
+
+@pytest.mark.parametrize("field", ["value", "tags"])
+def test_nesting_limit(tmp_path, field):
+    wal = MetricWal.host(tmp_path)
+    event = APPEND | dict(type="custom", value=0)
+    payload = 0
+    with wal.writer() as writer:
+        writer.append(ONE)
+        for depth in range(1, 995):
+            payload = {"x": payload}
+            if depth == 768:
+                boundary = event | {field: payload}
+            elif depth in (769, 994):
+                with pytest.raises(ValueError, match="nesting"):
+                    writer.append(event | {field: payload})
+                assert wal.path.read_bytes() == GOLDEN[:78]
+        # A rejected event must not reserve its key for a custom type.
+        writer.append(boundary | {"key": "A"})
+        writer.append(APPEND)
+    with wal.writer() as writer:
+        writer.append(TWO)
+    restored = getattr(wal.read().series["A"][0], field)
+    for _ in range(768):
+        restored = restored["x"]
+    assert restored == 0
+
+
+@pytest.mark.parametrize("depth", [769, 994, 1500])
+def test_excessive_nesting_in_history(tmp_path, depth):
+    wal = MetricWal.host(tmp_path)
+    wal.path.parent.mkdir()
+    line = GOLDEN[:78].replace(b'"scalar"', b'"custom"').replace(b"train/loss", b"other")
+    raw = GOLDEN + line.replace(b"0.5", b"[" * depth + b"0" + b"]" * depth) + b"torn"
+    wal.path.write_bytes(raw)
+    with pytest.raises(ValueError, match="metrics.mlp.jsonl: line 4"):
+        wal.read()
+    with pytest.raises(ValueError, match="metrics.mlp.jsonl: line 4"), wal.writer():
+        pytest.fail("opened excessively nested history")
+    assert wal.path.read_bytes() == raw
 
 
 @pytest.mark.parametrize("stem", ["", ".", "..", "../x", "/x", "a/b", "a\\b", "C:x", "x\0"])

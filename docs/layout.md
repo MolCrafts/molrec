@@ -848,7 +848,7 @@ December 2016. This API does no file I/O.
 ### Reading and appending live metrics
 
 Use `MetricWal` for a local JSONL file. A record uses
-`metrics/metrics.jsonl` under its live root. Pass the record's `meta` to
+`metrics/metrics.jsonl` under its live root. Pass the record's `meta` (a `MetaModel`) to
 check custom types. For a host, pass the directory containing `artifacts`,
 such as `executions/<id>`. The default file is `artifacts/metrics.mlp.jsonl`.
 Supply a single filename stem to change it. This file is the host's only
@@ -881,6 +881,10 @@ and removes any unterminated suffix. Each append flushes a compact UTF-8
 line for live readers. Reopen after an I/O failure. Both operations raise
 `ValueError` for corrupt complete lines. A reader ignores an unterminated
 suffix and returns empty history with `exists=False` for a missing file.
+Only spaces, tabs, CR and LF count as blank lines. The Python WAL codec
+accepts up to 768 nested JSON arrays or objects in each of `value` and
+`tags`, counting the outermost container of each field. It rejects deeper
+events before appending them and reports the file and line on replay.
 
 `line_ends` gives cumulative byte counts through each LF, including blank
 lines. `event_lines` gives the one-based line numbers of the events.

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Self
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 
 from molrec.core.model import MetaModel
 from molrec.metrics import MetricEvent, MetricSeries
@@ -14,8 +14,25 @@ from molrec.metrics import MetricEvent, MetricSeries
 _KEYS = {"type": "t", "key": "k", "step": "s", "wall_time": "w", "value": "v", "tags": "tags"}
 
 
+# Leave headroom for JSON decoding and recursive copies during replay.
+_MAX_NESTING = 768
+
+
 class _CompactEvent(MetricEvent):
     model_config = ConfigDict(alias_generator=_KEYS.__getitem__)
+
+    @field_validator("value", "tags")
+    @classmethod
+    def _nesting(cls, value):
+        if isinstance(value, (dict, list)):
+            pending = [(value, 1)]
+            while pending:
+                container, depth = pending.pop()
+                if depth > _MAX_NESTING:
+                    raise ValueError(f"metrics WAL nesting exceeds {_MAX_NESTING}")
+                items = container.values() if isinstance(container, dict) else container
+                pending.extend((v, depth + 1) for v in items if isinstance(v, (dict, list)))
+        return value
 
 
 @dataclass(frozen=True)
@@ -52,10 +69,13 @@ class WalWriter:
         """Validate a logical event and flush one compact UTF-8 line for live readers."""
         if self._handle.closed:
             raise ValueError("closed metrics writer")
-        event = MetricEvent.model_validate(data)
-        fields = event.model_dump(exclude_unset=True)
-        compact = _CompactEvent.model_validate({_KEYS[k]: v for k, v in fields.items()})
-        raw = (compact.model_dump_json(by_alias=True, exclude_unset=True) + "\n").encode()
+        try:
+            event = MetricEvent.model_validate(data)
+            fields = event.model_dump(exclude_unset=True)
+            compact = _CompactEvent.model_validate({_KEYS[k]: v for k, v in fields.items()})
+            raw = (compact.model_dump_json(by_alias=True, exclude_unset=True) + "\n").encode()
+        except RecursionError as exc:
+            raise ValueError("excessive metrics WAL nesting") from exc
         self._series.add(fields)
         try:
             if self._handle.write(raw) != len(raw):
@@ -77,6 +97,8 @@ class MetricWal:
     @classmethod
     def record(cls, root: str | Path, *, meta: MetaModel) -> Self:
         """Use a live record root and its metadata for module declarations."""
+        if not isinstance(meta, MetaModel):
+            raise TypeError("record metrics require a MetaModel")
         return cls(Path(root) / "metrics/metrics.jsonl", meta)
 
     @classmethod
@@ -113,11 +135,11 @@ class MetricWal:
             fields = None
             try:
                 line = raw.decode("utf-8")
-                if line.strip():
+                if line.strip(" \t\r\n"):
                     compact = _CompactEvent.model_validate_json(line)
                     fields = compact.model_dump(exclude_unset=True)
                     series.add(fields)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError(f"{self.path}: line {number}: {exc}") from exc
             yield number, end, fields
 

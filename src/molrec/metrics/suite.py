@@ -27,5 +27,6 @@ def wal_cases() -> Iterator[WalCase]:
         prefix = b" \r\n" + line
         yield WalCase(path, prefix + b'{"k":"\xc3', event, (event,), prefix + line)
         yield WalCase(path, line[:-1], event, (), line)
+        yield WalCase(path, b"\x1e\ntorn", event, None, None)
         for corrupt in (b"\xff\n", b"{\n", b"[]\n"):
             yield WalCase(path, prefix + corrupt + line, event, None, None)
