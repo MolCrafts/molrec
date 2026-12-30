@@ -66,6 +66,7 @@ from molrec.chunking import (
     rows_per_chunk,
 )
 from molrec.core.model import (
+    METRICS_WAL,
     NUMPY_DTYPE,
     RESERVED_BLOCK_NAMES,
     RESERVED_TRAJECTORY_NAMES,
@@ -1317,7 +1318,6 @@ RECORD_STATUS = "status"
 RECORD_METHOD = "method"
 RECORD_OBSERVABLES = "observables"
 RECORD_METRICS = "metrics"
-METRICS_WAL = "metrics.jsonl"
 
 #: The root sections the contract interprets; any other root group is
 #: preserved as a :class:`~molrec.core.model.NodeModel`.
@@ -1427,6 +1427,7 @@ class ZarrRecordCodec(Codec):
             if section is not None:
                 root.create_group(name).attrs.update(document(section))
         if model.metrics is not None:
+            model.metrics.check_wal_path()
             metrics = root.create_group(RECORD_METRICS)
             write_node(metrics, model.metrics)
             if model.metrics.wal is not None:

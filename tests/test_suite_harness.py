@@ -8,6 +8,8 @@ lean on the models to fill in what they dropped, writers that change a width.
 
 from __future__ import annotations
 
+import runpy
+import sys
 import types
 from collections.abc import Iterable
 from pathlib import Path
@@ -66,6 +68,30 @@ def _failed(report: molrec.report.Report, direction: str) -> set[str]:
 def _negatives(module: str) -> set[str]:
     suite = REGISTRY.suite_for(module)()
     return {case.id for case in suite.cases() if case.expect_violation}
+
+
+def test_metrics_adapter_preserves_wal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stub only the import-time version and exception, without loading molrs.
+    core = types.SimpleNamespace(BlockDtypeError=ValueError)
+    monkeypatch.setitem(sys.modules, "molpy", types.SimpleNamespace(core=core, __version__="test"))
+    adapter = runpy.run_path(str(Path(__file__).with_name("molrs_adapter.py")))
+    suite = RecordSuite()
+    record = next(case.model for case in suite.cases() if case.id == "metrics-wal")
+    for wal in (record.metrics.wal, b"", None, '{"v":"μ"}\r\n'.encode()):
+        metrics = record.metrics.model_copy(update={"wal": wal})
+        section = adapter["_to_metrics"](metrics)
+        assert section.get("wal") == (None if wal is None else wal.decode())
+        actual = adapter["_from_metrics"](section)
+        assert actual.get("wal") == wal
+        assert not suite.compare(
+            record.model_copy(update={"metrics": metrics}),
+            record.model_copy(update={"metrics": actual}),
+        )
+
+    with pytest.raises(UnicodeDecodeError):
+        adapter["_to_metrics"](record.metrics.model_copy(update={"wal": b"\xff"}))
+    with pytest.raises(UnicodeEncodeError):
+        adapter["_from_metrics"]({**section, "wal": "\ud800"})
 
 
 def test_record_suite_detects_missing_or_reordered_wal() -> None:

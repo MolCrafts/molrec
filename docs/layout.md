@@ -801,6 +801,8 @@ holds the whole plain file in memory as bytes, including tags and custom
 events before the watermark. An absent file gives `None` and stays absent
 on write. An empty file gives `b""` and stays empty. The catalog watermark
 lives separately in `record.metrics.attributes["wal"]` when present.
+The metrics group reserves `metrics.jsonl` for the plain file even when
+absent. An array or group at that path raises `ValueError` on read or write.
 
 Writing the record to a fresh directory copies the log in order, without
 replaying events, changing the dense arrays or advancing the watermark.

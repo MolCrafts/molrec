@@ -1956,6 +1956,9 @@ class NodeModel(BaseModel):
         return self
 
 
+METRICS_WAL = "metrics.jsonl"
+
+
 class MetricsNodeModel(NodeModel):
     """The metrics group and its optional plain file, ``metrics/metrics.jsonl``.
 
@@ -1964,6 +1967,13 @@ class MetricsNodeModel(NodeModel):
     """
 
     wal: bytes | None = None
+
+    @model_validator(mode="after")
+    def check_wal_path(self) -> MetricsNodeModel:
+        for name in (*self.arrays, *self.groups):
+            if _ascii_folded(name) == METRICS_WAL:
+                raise ValueError(f"{METRICS_WAL} is reserved for the plain metrics WAL")
+        return self
 
 
 # ---------------------------------------------------------------------------

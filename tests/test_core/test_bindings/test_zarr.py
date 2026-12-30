@@ -527,6 +527,38 @@ def test_the_record_codec_carries_unknown_content_through(tmp_path: Path) -> Non
     assert back.model_extra == {"x_vendor": vendor}
 
 
+@pytest.mark.parametrize("kind", ["arrays", "groups"])
+def test_metrics_reserves_plain_wal_path(tmp_path: Path, kind: str) -> None:
+    name = "metrics.jsonl"
+    child = _metric_array("i64", [1]) if kind == "arrays" else NodeModel()
+    children = {kind: {name: child}}
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        MetricsNodeModel(**children)
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        MetricsNodeModel(**{kind: {name.upper(): child}})
+
+    # The reservation applies only to the immediate children of metrics.
+    record = RecordModel(
+        meta={}, status={"state": "running"}, metrics={"groups": {"nested": NodeModel(**children)}}
+    )
+    codec = ZarrRecordCodec()
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(record, storage)
+    assert not diff(record, codec.read(storage))
+
+    getattr(record.metrics, kind)[name] = child
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        codec.write(record, storage)
+
+    metrics = storage.root(mode="a")["metrics"]
+    if kind == "arrays":
+        metrics.create_array(name, data=np.array([1], dtype="int64"))
+    else:
+        metrics.create_group(name)
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        codec.read(storage)
+
+
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("history", ["golden", "extended", "empty", "absent", "no-metrics"])
 def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> None:
