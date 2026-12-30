@@ -2495,9 +2495,8 @@ class RecordModel(BaseModel):
 
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
-    -- the catalog document, the dense series and the live WAL of
-    ``docs/spec/metrics.md`` -- is carried verbatim as a :class:`NodeModel`:
-    molrec does not interpret run-local monitoring, it only never loses it.
+    carries the stored subtree as a :class:`NodeModel`. For logical events
+    and series in logging order, see :mod:`molrec.metrics`.
     """
 
     model_config = ConfigDict(

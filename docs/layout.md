@@ -798,6 +798,42 @@ The rules: [Observables](spec/observables.md),
 [Metrics](spec/metrics.md), [Metrics WAL](spec/metrics-wal.md),
 [Status](spec/status.md), [Method](spec/method.md).
 
+### Reading logical events in Python
+
+Use `molrec.metrics.MetricSeries` in memory with logical fields from a host
+log or record. A repeated step replaces the entire point at its first
+position. Omit `step` throughout a series to keep every event.
+
+```python
+from molrec.metrics import MetricSeries
+
+series = MetricSeries(writer=True)
+for step, value in [(2, 0.5), (1, 0.75), (2, 0.25)]:
+    series.add(
+        {
+            "type": "scalar",
+            "key": "train/loss",
+            "step": step,
+            "wall_time": "2026-08-04T12:00:00Z",
+            "value": value,
+        }
+    )
+
+points = series["train/loss"]
+assert [(p.step, p.value) for p in points] == [(2, 0.25), (1, 0.75)]
+```
+
+Pass `meta=record.meta` for a record so that custom types must name
+declared modules. Host logs omit `meta` and keep custom JSON as given.
+Use `writer=True` to reject keys differing only in ASCII case. Both modes
+reject changes in type or step presence for a key.
+
+`add` accepts a dictionary or a `molrec.metrics.MetricEvent`. Supply
+nonfinite scalars as `"NaN"`, `"Infinity"` or `"-Infinity"`. Each lookup
+returns a snapshot with scalar values decoded to Python floats.
+`points[0].model_dump(exclude_unset=True)` restores the logical JSON fields.
+This API does no file I/O.
+
 ## A collection in LMDB
 
 A training set is thousands of small records read in shuffled order. A
