@@ -15,6 +15,16 @@ def _pins():
     strings = {"dtype": "string", "shape": [2], "values": ["A", "B"]}
     values = [[257, -2], [3, 4]]
     mixed = [False, True]
+    flags = {"dtype": "bool", "shape": [2, 2], "offset": 0}
+    yield "bool", flags, mask * 2 + b"\xff" * 4, ([mixed, mixed], None)
+    yield "bool-negative", dict(flags, shape=[-1]), mask, None
+    yield "bool-empty", dict(flags, shape=[0, 2]), b"", ([], None)
+    for bad in (2, 255):
+        corrupt = bytes([0, bad])
+        yield f"bool-{bad}", flags, mask + corrupt, None
+        yield f"mask-byte-{bad}", dict(numeric, validity=8), numbers + corrupt, None
+        yield f"string-mask-byte-{bad}", dict(strings, validity=0), corrupt, None
+
     yield "zero", numeric, numbers, (values, None)
     yield "aligned", dict(numeric, offset=8), bytes(8) + numbers, (values, None)
     yield (
@@ -64,7 +74,7 @@ else:
             return
         result = decode_frame(value).blocks["atoms"].columns["flag"]
         values, mask = expected
-        dtype = str if column["dtype"] == "string" else np.int16
+        dtype = {"string": str, "i16": np.int16, "bool": bool}[column["dtype"]]
         wanted = np.asarray(values, dtype=dtype).reshape(column["shape"])
         np.testing.assert_array_equal(result.values, wanted, strict=True)
         if mask is None:
@@ -72,7 +82,7 @@ else:
         else:
             np.testing.assert_array_equal(result.validity, np.asarray(mask), strict=True)
 
-    def test_collection_refuses_bad_offsets():
+    def test_collection_refuses_bad_buffers():
         from molrec.core.suite import CollectionSuite
 
         ids = {
@@ -84,6 +94,12 @@ else:
             f"reject-lmdb-{field}-{reason}"
             for field in ("offset", "validity")
             for reason in ("negative", "fractional", "misaligned", "past-end")
+        } <= ids
+
+        assert {
+            f"reject-lmdb-{dtype}-{field}-byte-{bad}"
+            for dtype, field in (("bool", "offset"), ("i32", "validity"), ("string", "validity"))
+            for bad in (2, 255)
         } <= ids
 
     def test_buffer_extent_does_not_wrap():

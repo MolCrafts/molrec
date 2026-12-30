@@ -228,6 +228,14 @@ def _buffer(
     begin = payload + at
     if begin + count * numpy_dtype.itemsize > len(view):
         raise ValueError("buffer runs past the value")
+    if dtype == "bool":
+        # Negative counts would make NumPy read through the end of the frame.
+        if count < 0:
+            raise ValueError("negative bool buffer length")
+        raw = np.frombuffer(view, dtype=np.uint8, count=count, offset=begin)
+        if raw.max(initial=0) > 1:
+            raise ValueError("bool bytes must be 0 or 1")
+        return raw.view(np.bool_).reshape(shape)
     return (
         np.frombuffer(view, dtype=numpy_dtype, count=count, offset=begin)
         .reshape(shape)
@@ -242,14 +250,16 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
         ValueError: unknown magic, a dtype outside the closed set, or an
             invalid buffer. Numeric and validity offsets must be nonnegative
             integers divisible by eight, measured from the payload start.
-            The entire buffer must fit in the value.
+            The entire buffer must fit in the value. The LMDB reader accepts
+            only 0 and 1 in boolean data and validity masks, including masks
+            on string columns. Padding bytes are ignored.
 
     Example:
-        >>> flag = ColumnModel(dtype="i16", shape=(2,), values=np.array([3, 7], dtype="i2"))
+        >>> flag = ColumnModel(dtype="bool", shape=(2,), values=np.array([False, True]))
         >>> block = BlockModel(count=2, columns={"flag": flag})
         >>> value = encode_frame({"atoms": block}, {})
         >>> decode_frame(value).blocks["atoms"].columns["flag"].values.tolist()
-        [3, 7]
+        [False, True]
     """
     view = memoryview(value)
     if len(view) < _HEADER.size:
