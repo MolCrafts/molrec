@@ -300,3 +300,93 @@ def test_tag_positions_after_loss_in_middle_of_unstepped_history(record):
         writer.append(dict(POINT, value=3, tags={"last": True}))
     _, closed = codec.read(store, reconciled=True)
     assert [p.tags for p in closed.series["loss"]] == [{"first": True}, None, {"last": True}]
+
+
+def test_empty_group_replays_wal(record):
+    codec, store, path = record
+    store.root().require_group("metrics").create_group("series")
+    path.write_bytes(GOLDEN.read_bytes())
+    for closed in (False, True):
+        stored, view = codec.read(store, reconciled=True)
+        assert [p.value for p in view.series["train/loss"]] == [0.5, 0.25]
+        assert [p.value for p in view.series["eval/MAE"]] == [0.1]
+        if closed:
+            assert stored.metrics.attributes == pin()["catalog"]
+        else:
+            with codec.metrics_writer(store):
+                assert "wal" not in codec.read(store).metrics.attributes
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_repair_identical_points_and_superseded_tags(record, missing):
+    codec, store, path = record
+    stepped = dict(POINT, key="x", step=1)
+    with codec.metrics_writer(store) as writer:
+        writer.append(dict(stepped, tags={"old": True}))
+        writer.append(dict(POINT, tags={"first": True}))
+        writer.append(dict(stepped, value=2))
+        writer.append(POINT)
+    if missing:
+        path.unlink()
+    else:
+        path.write_bytes(b"".join(path.read_bytes().splitlines(True)[:2]))
+    with codec.metrics_writer(store) as writer:
+        assert writer.truncated
+        writer.append(dict(stepped, step=2, tags={"second": True}))
+        writer.append(dict(POINT, tags={"new": True}))
+        writer.flush()
+    for _ in range(2):
+        with codec.metrics_writer(store) as writer:
+            assert not writer.truncated
+            _, view = codec.read(store, reconciled=True)
+            assert [(p.value, p.tags) for p in view.series["x"]] == [
+                (2, None),
+                (1, {"second": True}),
+            ]
+            assert [p.tags for p in view.series["loss"]] == [
+                None if missing else {"first": True},
+                None,
+                {"new": True},
+            ]
+
+
+@pytest.mark.parametrize("rollback", [True, False])
+def test_interrupted_first_rename(record, monkeypatch, rollback):
+    import os
+
+    from molrec.core.bindings.zarr import PackedRecordStorage, pack
+
+    codec, store, path = record
+    with codec.metrics_writer(store) as writer:
+        writer.append(POINT)
+    replace = os.replace
+
+    def interrupt(src, dst):
+        if dst == path.parent and not rollback:
+            raise KeyboardInterrupt
+        replace(src, dst)
+        if src == path.parent:
+            raise KeyboardInterrupt
+
+    with (
+        monkeypatch.context() as patch,
+        pytest.raises(KeyboardInterrupt),
+        codec.metrics_writer(store) as writer,
+    ):
+        writer.append(dict(POINT, value=2))
+        raw = path.read_bytes()
+        patch.setattr(os, "replace", interrupt)
+    assert path.exists() == rollback
+    fresh = ZarrRecordCodec()
+    stored, view = fresh.read(store, reconciled=True)
+    assert stored.status.state == "succeeded"
+    assert stored.metrics.attributes["wal"]["lines"] == 1
+    assert [p.value for p in view.series["loss"]] == [1, 2]
+    archive = store.path.with_suffix(".mrec.zip")
+    pack(store.path, archive)
+    _, packed = fresh.read(PackedRecordStorage(archive), reconciled=True)
+    assert [p.value for p in packed.series["loss"]] == [1, 2]
+    with fresh.metrics_writer(store) as writer:
+        assert path.read_bytes() == raw
+        writer.append(dict(POINT, value=3))
+    assert [p.value for p in fresh.read(store, reconciled=True)[1].series["loss"]] == [1, 2, 3]

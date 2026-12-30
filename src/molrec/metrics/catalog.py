@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
+from pydantic import NonNegativeInt, TypeAdapter
 
 from molrec import jsonvalue
 from molrec.core.model import NUMPY_DTYPE, ArrayNodeModel, MetaModel, NodeModel
@@ -20,10 +21,15 @@ class MetricsView:
     truncated: bool = False
 
 
+def has_dense(node: NodeModel) -> bool:
+    """An empty group declares nothing, but a zero-length array declares a series."""
+    return "series" in node.groups and bool(node.groups["series"].arrays)
+
+
 def _coverage(node: NodeModel, wal: WalRead) -> int | None:
     """Return the covered physical line count, or None on loss of history."""
     if "wal" not in node.attributes:
-        return wal.lines if "series" in node.groups else 0
+        return wal.lines if has_dense(node) else 0
     mark = node.attributes["wal"]
     if not isinstance(mark, dict) or any(
         type(mark.get(k)) is not int or mark[k] < 0 for k in ("lines", "bytes")
@@ -34,7 +40,7 @@ def _coverage(node: NodeModel, wal: WalRead) -> int | None:
         return None
     if (wal.line_ends[lines - 1] if lines else 0) != size:
         raise ValueError("metrics watermark does not match LF boundary")
-    return lines
+    return lines if has_dense(node) else 0
 
 
 def _column(group: NodeModel, name: str, dtype: str, shape: tuple[int, ...]):
@@ -50,26 +56,38 @@ def _column(group: NodeModel, name: str, dtype: str, shape: tuple[int, ...]):
     return array.values.tolist()
 
 
-def _unstepped_history(history, numbers, stamps):
-    """Join by ordinal, allowing gaps after a repaired or restarted WAL.
+# Each repair records the physical prefix and where unstepped appends resume.
+# Tags remain exclusively in the WAL.
+_GAPS = "molrec:wal_gaps"
+_GAP_LIST = TypeAdapter(list[tuple[NonNegativeInt, dict[str, NonNegativeInt]]])
 
-    With incomplete history, match the surviving subsequence from the end so
-    new appends take their own slots even when earlier points are identical.
-    """
-    if len(history) >= len(numbers):
-        return history[len(history) - len(numbers) :]
-    aligned = [None] * len(numbers)
-    i = len(numbers) - 1
-    for index in reversed(range(len(history))):
-        event = history[index]
-        while i > index and (
-            stamps[i] != event.wall_time
-            or jsonvalue.encode("f64", numbers[i]) != jsonvalue.encode("f64", event.value)
-        ):
-            i -= 1
-        aligned[i] = event
-        i -= 1
-    return aligned
+
+def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
+    gaps = _GAP_LIST.validate_python(node.attributes.get(_GAPS, []))
+    pending = iter(gaps)
+    gap = next(pending, None)
+    positions = defaultdict(int)
+    tags = {}
+    for line, event in zip(wal.event_lines, wal.events, strict=True):
+        if line > covered:
+            break
+        while gap and line > gap[0]:
+            positions.update(gap[1])
+            gap = next(pending, None)
+        if event.type != "scalar":
+            continue
+        index = event.step
+        if index is None:
+            index = positions[event.key]
+            positions[event.key] += 1
+        elif gap:
+            # A lost replacement may have superseded even an identical point.
+            continue
+        if event.tags is not None:
+            tags[event.key, index] = event.tags
+        elif event.step is not None:
+            tags.pop((event.key, index), None)
+    return tags
 
 
 def reconcile(
@@ -88,20 +106,11 @@ def reconcile(
     if writer:
         for event in wal.events:
             check_step(event)
-    if covered == 0 and "series" not in node.groups:
+    if covered == 0 and not has_dense(node):
         return MetricsView(wal.series)
 
     result = MetricSeries(meta=meta, writer=writer)
-    # Keep only the last covered event per step (including removal of tags).
-    indexed = defaultdict(dict)
-    sequential = defaultdict(list)
-    if covered is not None:
-        for line, event in zip(wal.event_lines, wal.events, strict=True):
-            if line <= covered and event.type == "scalar":
-                if event.step is None:
-                    sequential[event.key].append(event)
-                else:
-                    indexed[event.key][event.step] = event
+    tags = _covered_tags(node, wal, covered) if covered else {}
 
     for name, array in values.arrays.items():
         key = original_name(name)
@@ -114,19 +123,15 @@ def reconcile(
         indices = _column(steps, name, "i64", array.shape) if stepped else None
         if indices is not None and len(set(indices)) != len(indices):
             raise ValueError(f"duplicate dense step for {key!r}")
-        if indices is None:
-            history = _unstepped_history(sequential[key], numbers, stamps)
         for i, number in enumerate(numbers):
             fields = dict(
                 type="scalar", key=key, wall_time=stamps[i], value=jsonvalue.encode("f64", number)
             )
             if indices is not None:
                 fields["step"] = indices[i]
-                prior = indexed[key].get(indices[i])
-            else:
-                prior = history[i]
-            if prior is not None and prior.tags is not None:
-                fields["tags"] = prior.tags
+            prior = tags.get((key, indices[i] if stepped else i))
+            if prior is not None:
+                fields["tags"] = prior
             result.add(fields)
 
     for line, event in zip(wal.event_lines, wal.events, strict=True):
@@ -138,9 +143,21 @@ def reconcile(
     return MetricsView(result, truncated=covered is None)
 
 
-def with_watermark(node: NodeModel, lines: int, size: int | None) -> NodeModel:
+def with_watermark(
+    node: NodeModel, lines: int, size: int | None, *, repair: bool = False
+) -> NodeModel:
     """Record an exact complete prefix, omitting wal when the file is missing."""
     attrs = dict(node.attributes)
+    if repair and has_dense(node):
+        gaps = _GAP_LIST.validate_python(attrs.get(_GAPS, []))
+        steps = node.groups.get("steps", NodeModel())
+        counts = {
+            original_name(name): array.shape[0]
+            for name, array in node.groups["series"].arrays.items()
+            if name not in steps.arrays
+        }
+        attrs[_GAPS] = [[end, offsets] for end, offsets in gaps if end < lines]
+        attrs[_GAPS].append([lines, counts])
     if size is None:
         attrs.pop("wal", None)
     else:

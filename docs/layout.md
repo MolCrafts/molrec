@@ -938,10 +938,16 @@ stand on their own. Tags and custom history require the intact log.
 If a covered log is missing or shorter than its watermark, the view reports
 `truncated=True` and uses only dense points. Reopening reports the loss on
 `writer.truncated` and repairs coverage before appending. A missing log
-loses its watermark until the next append. When a repaired WAL has gaps
-in unstepped history, the reader matches surviving tags by time and value
-in order from the end. Identical points can be ambiguous after loss, so
-the latest matching point gets the tag. Complete corrupt lines and
+loses its watermark until the next append.
+The catalog extension `molrec:wal_gaps` records each repaired prefix's line
+count and the next dense position for each unstepped series. This keeps
+surviving tags at their original positions even when values and times
+repeat. Stepped tags from before a gap are omitted because a lost event
+could have replaced them. Tags themselves stay in the WAL.
+
+If publication stops between directory renames, the codec reads the
+previous snapshot and its appended log from `__molrec_metrics/metrics`
+inside the record. The next writer restores it before appending. Complete corrupt lines and
 misaligned columns raise `ValueError`. See [Metrics](spec/metrics.md#the-catalog).
 
 ## A collection in LMDB
