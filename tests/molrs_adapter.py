@@ -496,7 +496,7 @@ class MolrsTrajectoryAdapter(molrec.core.adapter.TrajectoryAdapter):
 
 
 def _to_metrics(node: molrec.core.model.MetricsNodeModel) -> dict[str, Any]:
-    """A metrics node as molrs's section: logical names, dense arrays and WAL text."""
+    """A metrics node as molrs's section: logical names, dense arrays and raw WAL bytes."""
 
     def columns(child: str) -> dict[str, Any]:
         group = node.groups.get(child)
@@ -513,7 +513,7 @@ def _to_metrics(node: molrec.core.model.MetricsNodeModel) -> dict[str, Any]:
     if node.wal_only:
         section["wal_only"] = True
     if node.wal is not None:
-        section["wal"] = node.wal.decode("utf-8")
+        section["wal"] = node.wal
     return section
 
 
@@ -536,12 +536,11 @@ def _from_metrics(section: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return {"attributes": {}, "arrays": arrays, "groups": {}}
 
     groups = {child: group(child) for child in ("series", "steps", "wall_time") if section[child]}
-    wal = section.get("wal")
     return {
         "attributes": dict(section["catalog"]),
         "arrays": {},
         "groups": groups,
-        "wal": None if wal is None else wal.encode("utf-8"),
+        "wal": section.get("wal"),
         "wal_only": section.get("wal_only", False),
     }
 

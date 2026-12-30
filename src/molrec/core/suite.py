@@ -2359,13 +2359,14 @@ class RecordSuite(Suite):
         loss = safe_name("train/loss")
         dense = Case(
             id="metrics-series",
-            exercises="a closed metrics section keeps its catalog, the f64 series, the i64 "
-            "steps and the RFC 3339 times, under the series key's safe name",
+            exercises="dense metrics keep their catalog watermark when the WAL is missing, "
+            "along with the f64 series, i64 steps and RFC 3339 times under the safe name",
             model=RecordModel(
                 meta=meta,
                 status=StatusModel(state="succeeded"),
                 metrics=NodeModel(
                     attributes={
+                        "wal": {"lines": 2, "bytes": 10},
                         "series": {
                             "train/loss": {
                                 "type": "scalar",

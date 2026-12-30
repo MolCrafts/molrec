@@ -809,8 +809,10 @@ unterminated tail. Use `record, view = codec.read(source, reconciled=True)`
 for a logical view that ignores that tail and checks complete lines.
 
 The metrics group reserves `metrics.jsonl` for the plain file even when
-absent. An array or group at or below that path raises `ValueError` on read
-or write. This includes names such as `Metrics.jsonl\child` because Zarr
+absent. An array or group at or below that path raises `ValueError` on read,
+write or reopen with `codec.metrics_writer(storage)`, even without
+`metrics/zarr.json`. Reopening checks the path before repairing the catalog
+or truncating the log. This includes names such as `Metrics.jsonl\child` because Zarr
 treats backslashes as separators and the reservation ignores ASCII case.
 
 Writing the record to a fresh directory copies the log in order, without

@@ -579,6 +579,49 @@ def test_metrics_rejects_wal_alias_before_publication(tmp_path: Path, kind: str,
     assert codec.read(storage) == original
 
 
+@pytest.mark.parametrize("backup", [False, True])
+@pytest.mark.parametrize("reserved", ["metrics.jsonl", "metrics.jsonl/child", "METRICS.JSONL"])
+def test_reserved_wal_without_parent_metadata(tmp_path: Path, backup: bool, reserved: str) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}), store)
+    metrics = store.path / ("__molrec_metrics/metrics" if backup else "metrics")
+    zarr.open_group(metrics / reserved, mode="w")
+    assert not (metrics / "zarr.json").exists()
+    archive = tmp_path / "run.mrec.zip"
+    pack(store.path, archive)
+    for source in (store, PackedRecordStorage(archive)):
+        with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+            codec.read(source)
+    with (
+        pytest.raises(ValueError, match="reserved for the plain metrics WAL"),
+        codec.metrics_writer(store),
+    ):
+        pytest.fail("opened reserved WAL node")
+    assert (metrics / reserved / "zarr.json").is_file()
+    assert not (metrics / "zarr.json").exists()
+
+
+def test_metrics_writer_rejects_alias_before_repair(tmp_path: Path) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}, metrics={}), store)
+    group = store.root()["metrics"]
+    group.attrs["wal"] = {"lines": 2, "bytes": 10}
+    group.create_group("METRICS.JSONL")
+    metrics = store.path / "metrics"
+    # A case-sensitive store can hold both the alias and a torn log.
+    if not (metrics / "metrics.jsonl").exists():
+        (metrics / "metrics.jsonl").write_bytes(b"{")
+    before = {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()}
+    with (
+        pytest.raises(ValueError, match="reserved for the plain metrics WAL"),
+        codec.metrics_writer(store),
+    ):
+        pytest.fail("opened reserved WAL alias")
+    assert {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()} == before
+
+
 def test_wal_only_requires_a_file_and_no_group_content() -> None:
     with pytest.raises(ValueError, match="WAL-only"):
         MetricsNodeModel(wal_only=True)

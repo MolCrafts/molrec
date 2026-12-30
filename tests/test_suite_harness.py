@@ -80,7 +80,7 @@ def test_metrics_adapter_preserves_wal(monkeypatch: pytest.MonkeyPatch) -> None:
     for wal in (record.metrics.wal, b"", None, '{"v":"μ"}\r\n'.encode()):
         metrics = record.metrics.model_copy(update={"wal": wal})
         section = adapter["_to_metrics"](metrics)
-        assert section.get("wal") == (None if wal is None else wal.decode())
+        assert section.get("wal") == wal
         actual = adapter["_from_metrics"](section)
         assert actual.get("wal") == wal
         assert not suite.compare(
@@ -88,10 +88,22 @@ def test_metrics_adapter_preserves_wal(monkeypatch: pytest.MonkeyPatch) -> None:
             record.model_copy(update={"metrics": actual}),
         )
 
-    with pytest.raises(UnicodeDecodeError):
-        adapter["_to_metrics"](record.metrics.model_copy(update={"wal": b"\xff"}))
-    with pytest.raises(UnicodeEncodeError):
-        adapter["_from_metrics"]({**section, "wal": "\ud800"})
+    torn = b'{"k":"\xe2\x82'
+    metrics = molrec.core.model.MetricsNodeModel(wal_only=True, wal=torn)
+    section = adapter["_to_metrics"](metrics)
+    assert section["wal"] == torn
+    assert adapter["_from_metrics"](section) == metrics.model_dump()
+
+
+def test_record_suite_detects_lost_watermark_without_wal() -> None:
+    suite = RecordSuite()
+    expected = next(case.model for case in suite.cases() if case.id == "metrics-series")
+    assert expected.metrics.wal is None
+    attrs = dict(expected.metrics.attributes)
+    assert attrs.pop("wal") == {"lines": 2, "bytes": 10}
+    metrics = expected.metrics.model_copy(update={"attributes": attrs})
+    actual = expected.model_copy(update={"metrics": metrics})
+    assert [v.path for v in suite.compare(expected, actual)] == ["/metrics/attributes/wal"]
 
 
 def test_record_suite_detects_missing_or_reordered_wal() -> None:

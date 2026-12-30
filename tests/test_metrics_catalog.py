@@ -362,14 +362,16 @@ def test_invalid_boundary_never_truncates(record, mark):
     assert path.read_bytes() == raw
 
 
-def test_corrupt_complete_line(record):
+@pytest.mark.parametrize("raw", [b"{\n{", b'{"k":"\xe2\x82\n'])
+def test_corrupt_complete_line(record, raw):
     codec, store, path = record
-    path.write_bytes(b"{\n{")
+    path.write_bytes(raw)
+    assert codec.read(store).metrics.wal == raw
     with pytest.raises(ValueError, match="line 1"):
         codec.read(store, reconciled=True)
     with pytest.raises(ValueError, match="line 1"), codec.metrics_writer(store):
         pytest.fail("opened corrupt WAL")
-    assert path.read_bytes() == b"{\n{"
+    assert path.read_bytes() == raw
 
 
 def test_zero_coverage_and_empty_dense_series(record):
