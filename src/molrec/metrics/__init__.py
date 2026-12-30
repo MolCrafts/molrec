@@ -1,12 +1,15 @@
 """Logical metric events and per-key series for records and host logs."""
 
+import json
 from collections.abc import Iterator, Mapping
+from typing import Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     JsonValue,
+    ValidationError,
     ValidationInfo,
     field_serializer,
     field_validator,
@@ -36,11 +39,21 @@ class MetricEvent(BaseModel):
     step: int | None = None
     tags: dict[str, JsonValue] | None = None
 
+    @classmethod
+    def model_validate_json(cls, json_data: str | bytes | bytearray, **kwargs) -> Self:
+        """Read logical JSON, including nested values beyond Pydantic's parser limit."""
+        try:
+            data = json.loads(json_data)
+        except (ValueError, RecursionError) as exc:
+            error = {"type": "json_invalid", "input": json_data, "ctx": {"error": str(exc)}}
+            raise ValidationError.from_exception_data(cls.__name__, [error]) from exc
+        return cls.model_validate(data, **kwargs)
+
     @model_validator(mode="wrap")
     @classmethod
     def _finite_json(cls, data, handler, info: ValidationInfo):
-        # JsonValue in JSON mode accepts raw NaN and Infinity even with
-        # allow_inf_nan=False. Apply the same strict checks as for dictionaries.
+        # Nested models bypass model_validate_json. In JSON mode JsonValue
+        # accepts raw NaN and Infinity even with allow_inf_nan=False.
         if info.mode == "json":
             return cls.model_validate(data)
         return handler(data)

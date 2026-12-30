@@ -5,6 +5,7 @@ import math
 import sys
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 from scripts.pin_metrics_events import pin
 
 from molrec.core.model import MetaModel
@@ -187,5 +188,28 @@ def test_original_key_collision(key, other):
 def test_json_input_requires_finite_numbers(fields):
     with pytest.raises(ValueError):
         MetricEvent.model_validate_json(json.dumps(ONE | fields))
+    with pytest.raises(ValueError):
+        TypeAdapter(list[MetricEvent]).validate_json(json.dumps([ONE | fields]))
     point = MetricEvent.model_validate_json(json.dumps(ONE | {"value": "NaN"}))
     assert math.isnan(point.value)
+
+
+def test_deep_custom_json_round_trip():
+    value = 1
+    for _ in range(200):
+        value = [value]
+    fields = ONE | {"type": "custom", "value": value}
+    raw = MetricEvent(**fields).model_dump_json(exclude_unset=True)
+    assert MetricEvent.model_validate_json(raw).model_dump(exclude_unset=True) == fields
+
+
+def test_malformed_json():
+    with pytest.raises(ValidationError, match="Invalid JSON"):
+        MetricEvent.model_validate_json(json.dumps(ONE) + " trailing")
+
+
+def test_leap_second_ingestion():
+    series = MetricSeries()
+    stamp = "2016-12-31T23:59:60Z"
+    series.add(ONE | {"wall_time": stamp})
+    assert series["train/loss"][0].wall_time == stamp
