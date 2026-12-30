@@ -1432,6 +1432,18 @@ def _recover_metrics(path: Path) -> None:
     shutil.rmtree(pending)
 
 
+def _check_metrics_extension(name: str) -> None:
+    check_reserved_path(name, RECORD_METRICS, "the metrics section")
+    check_reserved_path(name, _METRICS_PENDING, "metrics staging and recovery")
+
+
+async def _check_metrics_root(path: zarr.storage.StorePath) -> None:
+    """Check raw entries because a WAL or backup may lack group metadata."""
+    async for name in path.store.list_dir(path.path):
+        if name not in (RECORD_METRICS, _METRICS_PENDING):
+            _check_metrics_extension(name)
+
+
 async def _check_wal_children(path: zarr.storage.StorePath) -> None:
     """Check for reserved paths even when Zarr cannot enumerate the group."""
     # A live log need not have parent metadata. A plain file has no keys
@@ -1486,6 +1498,7 @@ class RecordMetricsWriter:
         meta = MetaModel.model_validate(
             dict(root[RECORD_META].attrs) if RECORD_META in root else {}
         )
+        sync(_check_metrics_root(root.store_path))
         path = storage.path / RECORD_METRICS
         # Validate the directory that recovery will keep before moving any files.
         name = (
@@ -1605,7 +1618,7 @@ class ZarrRecordCodec(Codec):
         # Sections the contract does not define go back exactly as they came.
         for name, node in (model.model_extra or {}).items():
             # An extension path must not bypass the metrics child reservation.
-            check_reserved_path(name, RECORD_METRICS, "the metrics section")
+            _check_metrics_extension(name)
             write_node(root.create_group(name), node)
         for name, frame in (
             (RECORD_FRAME, model.frame),
@@ -1641,6 +1654,7 @@ class ZarrRecordCodec(Codec):
         """
         root = storage.root(mode="r")
         meta = dict(root[RECORD_META].attrs) if RECORD_META in root else {}
+        sync(_check_metrics_root(root.store_path))
         metrics = RECORD_METRICS
         if metrics not in root and not sync((root.store_path / _BACKUP).is_empty()):
             metrics = _BACKUP

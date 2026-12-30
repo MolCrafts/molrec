@@ -629,13 +629,39 @@ def test_wal_only_requires_a_file_and_no_group_content() -> None:
         MetricsNodeModel(wal_only=True, wal=b"", attributes={"extra": 1})
 
 
-def test_root_alias_cannot_create_a_wal_node(tmp_path: Path) -> None:
+@pytest.mark.parametrize("parent", ["METRICS", "__MOLREC_METRICS"])
+def test_metrics_root_alias_without_metadata(tmp_path: Path, parent: str) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}), store)
+    zarr.open_group(store.path / parent / "metrics.jsonl", mode="w")
+    assert not (store.path / parent / "zarr.json").exists()
+    archive = tmp_path / "run.mrec.zip"
+    pack(store.path, archive)
+    before = {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()}
+    for source in (store, PackedRecordStorage(archive)):
+        with pytest.raises(ValueError, match="reserved"):
+            codec.read(source)
+    with pytest.raises(ValueError, match="reserved"), codec.metrics_writer(store):
+        pytest.fail("opened a record with a metrics root alias")
+    assert {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"Metrics\metrics.jsonl\child",
+        r"\__molrec_metrics\metrics\metrics.jsonl",
+        r"\\__MOLREC_METRICS\next.partial\metrics.jsonl",
+    ],
+)
+def test_root_alias_cannot_create_a_wal_node(tmp_path: Path, name: str) -> None:
     codec = ZarrRecordCodec()
     storage = ZarrRecordStorage(tmp_path / "run.mrec")
     original = RecordModel(meta={}, status={"state": "running"}, metrics={"wal": b""})
     codec.write(original, storage)
     replacement = RecordModel(meta={}, status={"state": "running"})
-    replacement.model_extra[r"Metrics\metrics.jsonl\child"] = NodeModel()
+    replacement.model_extra[name] = NodeModel()
     with pytest.raises(ValueError, match="reserved"):
         codec.write(replacement, storage)
     assert codec.read(storage) == original

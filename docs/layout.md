@@ -812,8 +812,11 @@ The metrics group reserves `metrics.jsonl` for the plain file even when
 absent. An array or group at or below that path raises `ValueError` on read,
 write or reopen with `codec.metrics_writer(storage)`, even without
 `metrics/zarr.json`. Reopening checks the path before repairing the catalog
-or truncating the log. This includes names such as `Metrics.jsonl\child` because Zarr
-treats backslashes as separators and the reservation ignores ASCII case.
+or truncating the log. These checks also reject root aliases such as
+`METRICS`, even without group metadata. Extension sections cannot use
+`metrics` or the staging and recovery directory `__molrec_metrics`.
+Reservations ignore ASCII case and treat backslashes as path separators,
+so names such as `Metrics.jsonl\child` inside `metrics` are also reserved.
 
 Writing the record to a fresh directory copies the log in order, without
 replaying events, changing the dense arrays or advancing the watermark.
