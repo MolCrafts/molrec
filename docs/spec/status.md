@@ -54,6 +54,19 @@ Free text for a human.
 explicit offset** (`Z` or `±hh:mm`); a timestamp without one names no
 instant and is not valid here.
 
+The Python models preserve the original spelling, including fractional
+seconds and lowercase `t` or `z`. The same rule applies to `meta.created_at`.
+Use `+02:00` for a two-hour offset. The models reject `+02`, `+0200` and
+`+02:00:00`. Hours range from 00 to 23 and minutes from 00 to 59.
+
+```python
+from molrec.core.model import MetaModel, StatusModel
+
+meta = MetaModel(created_at="2026-08-04T00:00:00Z")
+status = StatusModel(state="running", started_at="2026-08-04t02:00:00.50+02:00")
+assert status.started_at == "2026-08-04t02:00:00.50+02:00"
+```
+
 `error`
 
 What went wrong: an object with at least `message` (string), and optionally
