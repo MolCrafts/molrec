@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any, ClassVar
 
@@ -30,6 +31,7 @@ from molrec.core.model import (
     META_TAGS,
     META_TYPES_ATTR,
     NUMPY_DTYPE,
+    RESERVED_INDEX_COLUMNS,
     STORED,
     ArrayModel,
     ArrayNodeModel,
@@ -2555,52 +2557,80 @@ def _typed_system() -> FrameModel:
     )
 
 
-def _break_first_frame(storage: Any) -> None:
-    """Rewrite the index so ``first_frame`` is no longer the prefix sum."""
+def _break_index(
+    storage: Any, *, name: str = "first_frame", defect: str = "prefix", bad: Any = 1.5
+) -> None:
+    """Corrupt one declaration or value in the stored records index."""
     from molrec.core.bindings.lmdb import INDEX_BLOCK, INDEX_KEY, decode_frame, encode_frame
 
-    env = storage.open(write=True)
-    try:
-        with env.begin(write=True) as txn:
-            block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
-            first = np.array(block.columns["first_frame"].values, dtype="uint64")
-            first[-1] += 1
-            columns = {
-                **block.columns,
-                "first_frame": ColumnModel(dtype="u64", shape=first.shape, values=first),
-            }
-            txn.put(
-                INDEX_KEY,
-                encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
-            )
-    finally:
-        env.close()
+    if defect in ("count", "shape", "missing-dtype", "null-declaration", "string-dtype"):
+        with _edit_frame(storage, INDEX_KEY) as (blocks, _):
+            records = blocks[INDEX_BLOCK]
+            if defect == "count":
+                records["count"] = bad
+            elif defect == "shape":
+                records["columns"][name]["shape"] = [bad]
+            elif defect == "null-declaration":
+                records["columns"][name] = None
+            elif defect == "string-dtype":
+                records["columns"][name]["dtype"] = "string"
+            else:
+                del records["columns"][name]["dtype"]
+        return
+
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+        columns = dict(block.columns)
+        column = columns.pop(name)
+        values = column.values.tolist()
+        if defect == "prefix":
+            values[-1] += 1
+            columns[name] = _column("u64", values)
+        elif defect == "false":
+            columns[name] = _column("bool", [False] * block.count)
+        elif defect == "dtype":
+            columns[name] = _column("i64", values)
+        elif defect == "vector":
+            columns[name] = _column(column.dtype, [[v] for v in values])
+        elif defect == "null":
+            columns[name] = _column(column.dtype, values, validity=[False] * block.count)
+        elif defect != "missing":
+            raise ValueError(defect)
+        txn.put(
+            INDEX_KEY,
+            encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
+        )
+
+
+@contextmanager
+def _edit_frame(storage: Any, frame_key: bytes) -> Iterator[tuple[dict[str, Any], bytearray]]:
+    """Edit block declarations and payload bytes while preserving buffer alignment."""
+    from molrec.core.bindings.lmdb import _HEADER, ALIGN
+
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        value = txn.get(frame_key)
+        magic, length = _HEADER.unpack_from(value)
+        end = _HEADER.size + length
+        header = json.loads(value[_HEADER.size : end])
+        payload = bytearray(value[end + (-end) % ALIGN :])
+        yield header["blocks"], payload
+        text = json.dumps(header, separators=(",", ":")).encode()
+        head = _HEADER.pack(magic, len(text)) + text
+        txn.put(frame_key, head + bytes(-len(head) % ALIGN) + payload)
 
 
 def _break_system_buffer(
     storage: Any, *, field: str, at: int | float | None = None, bad_byte: int | None = None
 ) -> None:
     """Corrupt a system column's buffer offset or the first byte it points to."""
-    from molrec.core.bindings.lmdb import _HEADER, ALIGN, SYSTEM_PREFIX, key
+    from molrec.core.bindings.lmdb import SYSTEM_PREFIX, key
 
-    system_key = key(SYSTEM_PREFIX, 0)
-    with storage.open(write=True) as env, env.begin(write=True) as txn:
-        value = txn.get(system_key)
-        magic, length = _HEADER.unpack_from(value)
-        end = _HEADER.size + length
-        header = json.loads(value[_HEADER.size : end])
-        column = header["blocks"]["atoms"]["columns"]["flag"]
-        payload_start = end + (-end) % ALIGN
+    with _edit_frame(storage, key(SYSTEM_PREFIX, 0)) as (blocks, payload):
+        column = blocks["atoms"]["columns"]["flag"]
         if bad_byte is not None:
-            raw = bytearray(value)
-            raw[payload_start + column[field]] = bad_byte
-            txn.put(system_key, bytes(raw))
-            return
-        column[field] = at
-        text = json.dumps(header, separators=(",", ":")).encode()
-        head = _HEADER.pack(magic, len(text)) + text
-        payload = value[payload_start:]
-        txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
+            payload[column[field]] = bad_byte
+        else:
+            column[field] = at
 
 
 @REGISTRY.suite
@@ -3023,9 +3053,32 @@ class CollectionSuite(Suite):
             exercises="first_frame is the prefix sum of n_frames; a reader refuses otherwise",
             expect_violation="broken_index",
             backends=("lmdb",),
-            tamper=_break_first_frame,
+            tamper=_break_index,
             model=CollectionModel(meta=meta, records=[record, record]),
         )
+
+        index_defects = [
+            (name, defect, f"a {defect} error in {name}")
+            for name in RESERVED_INDEX_COLUMNS
+            for defect in ("missing", "dtype", "vector", "null")
+        ]
+        for name, defect, reason in (
+            *index_defects,
+            ("n_atoms", "missing-dtype", "a column without a dtype"),
+            ("n_atoms", "null-declaration", "a null column declaration"),
+            ("n_atoms", "string-dtype", "a string dtype without values"),
+            ("n_frames", "shape", "a fractional column dimension"),
+            ("records", "count", "a fractional block count"),
+            ("has_trajectory", "false", "frames for a record without a trajectory"),
+        ):
+            yield Case(
+                id=f"reject-lmdb-index-{name}-{defect}",
+                exercises=f"refuse {reason} in the records index",
+                expect_violation="broken_index",
+                backends=("lmdb",),
+                tamper=partial(_break_index, name=name, defect=defect),
+                model=CollectionModel(meta=meta, records=[record]),
+            )
 
         flag = _column("i32", [1, 0], validity=[True, False])
         masked = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
