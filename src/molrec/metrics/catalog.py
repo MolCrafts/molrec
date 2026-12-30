@@ -79,6 +79,8 @@ def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
     for line, event in zip(wal.event_lines, wal.events, strict=True):
         if line > covered:
             break
+        # At a shared boundary the first checkpoint limits prefix tags.
+        # Advance past both so later events resume at the last offsets.
         while gap and line > gap.lines:
             positions = defaultdict(int, gap.offsets)
             gap = next(pending, None)
@@ -168,6 +170,11 @@ def with_watermark(
             if name not in steps.arrays
         }
         attrs[_GAPS] = [list(g) for g in gaps if g.lines < lines]
+        # A shorter prefix still obeys its original tag limits, even if
+        # later appends have grown the dense arrays since adoption.
+        boundary = next((g for g in gaps if g.lines >= lines), None)
+        if repair and lines and boundary and boundary.offsets != counts:
+            attrs[_GAPS].append(list(boundary._replace(lines=lines)))
         attrs[_GAPS].append(list(_Gap(lines, counts, truncated=repair)))
     if size is None:
         attrs.pop("wal", None)

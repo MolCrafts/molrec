@@ -253,6 +253,45 @@ def test_adoption_ignores_tags_beyond_dense_counts(record, tags):
     assert path.read_bytes() == appended
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["boundary", "inside"])
+def test_repair_keeps_adopted_tag_limits(record, inside):
+    codec, store, path = record
+    with codec.metrics_writer(store) as writer:
+        writer.append(dict(POINT, tags={"first": 1}))
+    del store.root()["metrics"].attrs["wal"]
+    with MetricWal.record(store.path, meta=codec.read(store).meta).writer() as log:
+        log.append(dict(POINT, key="b", tags={"old": 1}))
+        surviving = path.read_bytes()
+        if inside:
+            log.append(POINT)
+
+    with codec.metrics_writer(store) as writer:
+        writer.append(dict(POINT, key="b", value=2, tags={"new": 1}))
+    assert codec.read(store, reconciled=True)[1].series["b"][0].tags == {"new": 1}
+    path.write_bytes(surviving)
+    assert codec.read(store, reconciled=True)[1].truncated
+
+    with codec.metrics_writer(store) as writer:
+        assert writer.truncated
+        assert path.read_bytes() == surviving
+        writer.append(dict(POINT, key="b", value=3, tags={"third": 1}))
+        appended = path.read_bytes()
+        assert appended.startswith(surviving)
+        _, live = codec.read(store, reconciled=True)
+        writer.flush()
+        _, flushed = codec.read(store, reconciled=True)
+    _, closed = codec.read(store, reconciled=True)
+    with codec.metrics_writer(store) as writer:
+        assert not writer.truncated
+        _, reopened = codec.read(store, reconciled=True)
+    _, reread = codec.read(store, reconciled=True)
+    for view in (live, flushed, closed, reopened, reread):
+        assert not view.truncated
+        assert view.series["loss"][0].tags == {"first": 1}
+        assert [(p.value, p.tags) for p in view.series["b"]] == [(2, None), (3, {"third": 1})]
+    assert path.read_bytes() == appended
+
+
 def test_dense_without_watermark_ignores_existing_scalars_on_resume(record):
     codec, store, path = record
     with codec.metrics_writer(store) as writer:

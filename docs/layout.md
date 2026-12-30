@@ -947,10 +947,13 @@ If a covered log is missing or shorter than its watermark, the view reports
 loses its watermark until the next append.
 The catalog extension `molrec:wal_gaps` records each repaired or adopted
 prefix's line count, the next dense position for each unstepped series,
-and whether the log was truncated. This keeps
-surviving tags at their original positions even when values and times
-repeat. Stepped tags from before a truncation are omitted because a lost event
-could have replaced them. Tags themselves stay in the WAL.
+and whether the log was truncated. If the log ends at or inside an
+adopted prefix, repair keeps the original limits on which points can
+receive tags. When two checkpoints share a line count, the first limits
+tags from surviving lines and the second tells later appends where to
+resume. This keeps surviving tags at their original positions even when
+values and times repeat. Stepped tags from before a truncation are omitted
+because a lost event could have replaced them. Tags themselves stay in the WAL.
 
 If publication stops between directory renames, the codec reads the
 previous snapshot and its appended log from `__molrec_metrics/metrics`
