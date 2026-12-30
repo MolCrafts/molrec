@@ -19,7 +19,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from types import NoneType
 from typing import Annotated, Any, ClassVar, Literal
@@ -1721,6 +1721,41 @@ class ModuleModel(DocumentModel):
     spec: str | None = None
 
 
+# UTC insertion dates from IERS Bulletin C (tzdata leapseconds).
+# Extend when the IERS announces another positive leap second.
+_LEAP_SECOND_DATES = frozenset(
+    [
+        "1972-06-30",
+        "1972-12-31",
+        "1973-12-31",
+        "1974-12-31",
+        "1975-12-31",
+        "1976-12-31",
+        "1977-12-31",
+        "1978-12-31",
+        "1979-12-31",
+        "1981-06-30",
+        "1982-06-30",
+        "1983-06-30",
+        "1985-06-30",
+        "1987-12-31",
+        "1989-12-31",
+        "1990-12-31",
+        "1992-06-30",
+        "1993-06-30",
+        "1994-06-30",
+        "1995-12-31",
+        "1997-06-30",
+        "1998-12-31",
+        "2005-12-31",
+        "2008-12-31",
+        "2012-06-30",
+        "2015-06-30",
+        "2016-12-31",
+    ]
+)
+
+
 def _rfc3339(value: str) -> str:
     """An RFC 3339 timestamp with an explicit offset, kept as written."""
     # fromisoformat also accepts short offsets and normalizes overflowing minutes.
@@ -1732,8 +1767,18 @@ def _rfc3339(value: str) -> str:
     ):
         raise ValueError(f"{value!r} is not an RFC 3339 timestamp with an explicit offset")
     try:
-        datetime.fromisoformat(value.replace("z", "Z"))
-    except ValueError:
+        stamp = value.replace("z", "Z")
+        if stamp[17:19] == "60":
+            # datetime can represent the preceding second. Check it in UTC.
+            utc = datetime.fromisoformat(stamp[:17] + "59" + stamp[19:]).astimezone(UTC)
+            if (utc.hour, utc.minute) != (
+                23,
+                59,
+            ) or utc.date().isoformat() not in _LEAP_SECOND_DATES:
+                raise ValueError
+        else:
+            datetime.fromisoformat(stamp)
+    except (ValueError, OverflowError):
         raise ValueError(f"{value!r} is not an RFC 3339 timestamp") from None
     return value
 
@@ -2495,9 +2540,8 @@ class RecordModel(BaseModel):
 
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
-    -- the catalog document, the dense series and the live WAL of
-    ``docs/spec/metrics.md`` -- is carried verbatim as a :class:`NodeModel`:
-    molrec does not interpret run-local monitoring, it only never loses it.
+    carries the stored subtree as a :class:`NodeModel`. For logical events
+    and series in logging order, see :mod:`molrec.metrics`.
     """
 
     model_config = ConfigDict(
