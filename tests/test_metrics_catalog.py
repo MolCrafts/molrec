@@ -182,6 +182,44 @@ def test_truncated_repair_before_append(record, missing):
         assert ("hist" in view.series) == (not missing)
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["empty", "populated"])
+def test_adopt_wal_preserves_tag_positions(record, existing):
+    codec, store, path = record
+    with codec.metrics_writer(store) as writer:
+        writer.append(dict(POINT, tags={"first": True}))
+        writer.append(dict(POINT, key="x", step=1, tags={"step": True}))
+        prefix = path.read_bytes() if existing else b""
+        if existing:
+            writer.append(POINT)
+    attrs = store.root()["metrics"].attrs
+    del attrs["wal"]
+    attrs["future"] = {"keep": 1}
+    path.write_bytes(prefix)
+    value = 1 if existing else 2
+    expected = [(1, {"first": True})] if existing else []
+    expected.extend([(1, None), (value, {"new": True})])
+    with codec.metrics_writer(store) as writer:
+        assert not writer.truncated
+        assert path.read_bytes() == prefix
+        writer.append(dict(POINT, value=value, tags={"new": True}))
+        appended = path.read_bytes()
+        assert appended.startswith(prefix)
+        _, live = codec.read(store, reconciled=True)
+        assert [(p.value, p.tags) for p in live.series["loss"]] == expected
+    for _ in range(2):
+        stored, view = codec.read(store, reconciled=True)
+        assert not view.truncated
+        assert [(p.value, p.tags) for p in view.series["loss"]] == expected
+        assert view.series["x"][0].tags == ({"step": True} if existing else None)
+        assert stored.metrics.attributes["future"] == {"keep": 1}
+        assert stored.metrics.attributes["wal"] == dict(
+            lines=appended.count(b"\n"), bytes=len(appended)
+        )
+        with codec.metrics_writer(store) as writer:
+            assert not writer.truncated
+        assert path.read_bytes() == appended
+
+
 def test_dense_without_watermark_ignores_existing_scalars_on_resume(record):
     codec, store, path = record
     with codec.metrics_writer(store) as writer:

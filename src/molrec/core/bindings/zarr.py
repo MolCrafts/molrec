@@ -1484,8 +1484,9 @@ class RecordMetricsWriter:
         self._handle: BinaryIO | None = None
         self._closed = False
         self._dirty = True
-        if self.truncated or (wal.exists and has_dense(node) and "wal" not in node.attributes):
-            node = with_watermark(node, self._lines, self._size, repair=self.truncated)
+        adopt = wal.exists and has_dense(node) and "wal" not in node.attributes
+        if self.truncated or adopt:
+            node = with_watermark(node, self._lines, self._size, repair=self.truncated, adopt=adopt)
             _publish_metrics(self._path.parent, node, columns=False)
         self._node = node
         if wal.exists and log.path.stat().st_size != wal.bytes:
@@ -1502,7 +1503,7 @@ class RecordMetricsWriter:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             if self._size is None and has_dense(self._node):
                 self._path.touch()
-                self._node = with_watermark(self._node, 0, 0, repair=True)
+                self._node = with_watermark(self._node, 0, 0, adopt=True)
                 _publish_metrics(self._path.parent, self._node, columns=False)
             self._handle = self._path.open("ab")
             self._writer = WalWriter(self._handle, self._series)

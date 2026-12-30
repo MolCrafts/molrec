@@ -934,15 +934,20 @@ Reading leaves the catalog untouched. Scalars come from the dense arrays
 through the watermark and from complete newer lines beyond it. Without
 dense series the WAL supplies the curves. Dense series without a watermark
 stand on their own. Tags and custom history require the intact log.
+When a writer opens dense series without a watermark, it adopts any
+existing WAL through its last complete line, even if the file is empty.
+The writer keeps existing tags and starts new unstepped points after the
+dense points. Adoption leaves `writer.truncated` false.
 
 If a covered log is missing or shorter than its watermark, the view reports
 `truncated=True` and uses only dense points. Reopening reports the loss on
 `writer.truncated` and repairs coverage before appending. A missing log
 loses its watermark until the next append.
-The catalog extension `molrec:wal_gaps` records each repaired prefix's line
-count and the next dense position for each unstepped series. This keeps
+The catalog extension `molrec:wal_gaps` records each repaired or adopted
+prefix's line count, the next dense position for each unstepped series,
+and whether the log was truncated. This keeps
 surviving tags at their original positions even when values and times
-repeat. Stepped tags from before a gap are omitted because a lost event
+repeat. Stepped tags from before a truncation are omitted because a lost event
 could have replaced them. Tags themselves stay in the WAL.
 
 If publication stops between directory renames, the codec reads the

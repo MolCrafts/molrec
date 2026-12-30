@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from pydantic import NonNegativeInt, TypeAdapter
@@ -56,14 +57,21 @@ def _column(group: NodeModel, name: str, dtype: str, shape: tuple[int, ...]):
     return array.values.tolist()
 
 
-# Each repair records the physical prefix and where unstepped appends resume.
-# Tags remain exclusively in the WAL.
+class _Gap(NamedTuple):
+    """Physical prefix and dense positions where unstepped appends resume."""
+
+    lines: NonNegativeInt
+    offsets: dict[str, NonNegativeInt]
+    truncated: bool = True
+
+
 _GAPS = "molrec:wal_gaps"
-_GAP_LIST = TypeAdapter(list[tuple[NonNegativeInt, dict[str, NonNegativeInt]]])
+_GAP_LIST = TypeAdapter(list[_Gap])
 
 
 def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
     gaps = _GAP_LIST.validate_python(node.attributes.get(_GAPS, []))
+    lost_through = max((g.lines for g in gaps if g.truncated), default=0)
     pending = iter(gaps)
     gap = next(pending, None)
     positions = defaultdict(int)
@@ -71,8 +79,8 @@ def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
     for line, event in zip(wal.event_lines, wal.events, strict=True):
         if line > covered:
             break
-        while gap and line > gap[0]:
-            positions.update(gap[1])
+        while gap and line > gap.lines:
+            positions.update(gap.offsets)
             gap = next(pending, None)
         if event.type != "scalar":
             continue
@@ -80,7 +88,7 @@ def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
         if index is None:
             index = positions[event.key]
             positions[event.key] += 1
-        elif gap:
+        elif line <= lost_through:
             # A lost replacement may have superseded even an identical point.
             continue
         if event.tags is not None:
@@ -144,11 +152,11 @@ def reconcile(
 
 
 def with_watermark(
-    node: NodeModel, lines: int, size: int | None, *, repair: bool = False
+    node: NodeModel, lines: int, size: int | None, *, repair: bool = False, adopt: bool = False
 ) -> NodeModel:
     """Record an exact complete prefix, omitting wal when the file is missing."""
     attrs = dict(node.attributes)
-    if repair and has_dense(node):
+    if (repair or adopt) and has_dense(node):
         gaps = _GAP_LIST.validate_python(attrs.get(_GAPS, []))
         steps = node.groups.get("steps", NodeModel())
         counts = {
@@ -156,8 +164,8 @@ def with_watermark(
             for name, array in node.groups["series"].arrays.items()
             if name not in steps.arrays
         }
-        attrs[_GAPS] = [[end, offsets] for end, offsets in gaps if end < lines]
-        attrs[_GAPS].append([lines, counts])
+        attrs[_GAPS] = [list(g) for g in gaps if g.lines < lines]
+        attrs[_GAPS].append(list(_Gap(lines, counts, truncated=repair)))
     if size is None:
         attrs.pop("wal", None)
     else:
