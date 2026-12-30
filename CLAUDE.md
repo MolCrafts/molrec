@@ -94,28 +94,27 @@ a red PR.
 
 ## Partners
 
-`[partners]` in `.github/ci.toml` pins molpy, always at a full MolCrafts/molpy
-commit, never a branch. CI checks it out into `../molpy`; locally `molci
+`[partners]` in `.github/ci.toml` names the molpy version, always a tag, never
+a branch: a release (`v0.20.0`) or, for unreleased work, a development tag
+(`0.20.1-dev.1`, without the `v` that starts a release). CI checks it out into `../molpy`; locally `molci
 partners` does so when there is no checkout yet, and an existing one is used as
 it is. pyproject.toml takes molpy from there (`../molpy/molpy`, editable), so a
 local `uv sync` builds whatever `../molpy` has checked out. To move molrec onto a
-newer molpy, bump the pin to the newest MolCrafts/molpy `dev` commit, in a commit
+newer molpy, tag the MolCrafts/molpy `dev` commit it needs and name that tag, in a commit
 of its own, and fix whatever the new molpy breaks here in the same push.
 No `uv.lock` is tracked: a lock resolved against the sibling checkout records
 that checkout's metadata, not the pin.
 
 A change to the contract between molrec and molrs (molrs's adapter, the
-conformance suite) lands as two pull requests into `dev` that pin each other
-by full commit, never by skipping a gate:
+conformance suite) lands as two pull requests into `dev` that name each
+other's development tag, never by skipping a gate:
 
-- molpy pins the molrec commit that carries the adapter change;
-- molrec pins the molpy pull request's head (MolCrafts/molpy serves a pull
-  request's commits), in a commit of its own.
+- molpy names a tag on the molrec commit that carries the adapter change;
+- molrec names a tag on the molpy pull request's head, in a commit of its own.
 
-Merge both once green (never a red one), with merge commits so the pinned
-commits stay on `dev`, then bump the pin on molrec `dev` to the newest
-molpy `dev` commit (the merge). A release (a tag on `master`) is checked
-against the molpy commit that its release commit pins.
+Merge both once green (never a red one), with merge commits so the tagged
+commits stay on `dev`. A release (a tag on `master`) is checked against the
+molpy version that its release commit names.
 
 ## Spec hygiene
 
