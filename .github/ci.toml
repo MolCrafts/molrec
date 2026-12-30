@@ -9,10 +9,10 @@ CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
 [tools]
 python = "3.12"
 
-# The reference implementation, a full commit and never a branch: see
+# The reference implementation, a version tag and never a branch: see
 # "Partners" in CLAUDE.md. pyproject.toml takes it from ../molpy.
 [partners]
-molpy = "MolCrafts/molpy@5381bd51a4aa84369169a8f40a1009435fadb6ba"
+molpy = "MolCrafts/molpy@0.20.1-dev.1"
 
 # Without extras molrec must import. The suite compiles nothing.
 [check.test]
