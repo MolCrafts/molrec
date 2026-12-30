@@ -64,9 +64,9 @@ class MetricEvent(BaseModel):
 
     type: str = Field(min_length=1)
     key: str
+    step: int | None = None
     wall_time: Timestamp
     value: object
-    step: int | None = None
     tags: dict[str, object] | None = None
 
     @classmethod
