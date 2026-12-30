@@ -203,6 +203,25 @@ def test_deep_custom_json_round_trip():
     assert MetricEvent.model_validate_json(raw).model_dump(exclude_unset=True) == fields
 
 
+@pytest.mark.parametrize("depth,large", [(254, False), (0, True), (254, True)])
+def test_custom_json_snapshot_round_trip(depth, large):
+    integer = 10**4300 if large else 1
+    value = integer
+    for _ in range(depth):
+        value = [value]
+    fields = ONE | {"type": "custom", "value": value, "tags": {"copy": value}}
+    series = MetricSeries()
+    series.add(MetricEvent(**fields))
+    point = series[ONE["key"]][0]
+    assert point.model_dump(exclude_unset=True) == fields
+    restored = MetricEvent.model_validate_json(point.model_dump_json(exclude_unset=True))
+    assert restored.model_dump(exclude_unset=True) == fields
+    for leaf in (restored.value, restored.tags["copy"]):
+        for _ in range(depth):
+            (leaf,) = leaf
+        assert type(leaf) is int and leaf == integer
+
+
 def test_malformed_json():
     with pytest.raises(ValidationError, match="Invalid JSON"):
         MetricEvent.model_validate_json(json.dumps(ONE) + " trailing")

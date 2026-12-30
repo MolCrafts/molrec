@@ -834,7 +834,9 @@ returns a snapshot with scalar values decoded to Python floats.
 `points[0].model_dump(exclude_unset=True)` restores the logical JSON fields.
 For a JSON round trip, use
 `MetricEvent.model_validate_json(points[0].model_dump_json(exclude_unset=True))`
-after importing `MetricEvent` from `molrec.metrics`. Wall times retain their
+after importing `MetricEvent` from `molrec.metrics`. This preserves nested
+custom values and tags, including integers beyond Python's default
+4,300-digit conversion limit. Wall times retain their
 original spelling, including leap seconds such as `2017-01-01T00:59:60+01:00`.
 The shared timestamp validator checks the UTC insertion dates through
 December 2016. This API does no file I/O.

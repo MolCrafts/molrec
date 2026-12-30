@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator, Mapping
+from decimal import Decimal
 from typing import Self
 
 from pydantic import (
@@ -43,11 +44,45 @@ class MetricEvent(BaseModel):
     def model_validate_json(cls, json_data: str | bytes | bytearray, **kwargs) -> Self:
         """Read logical JSON, including nested values beyond Pydantic's parser limit."""
         try:
-            data = json.loads(json_data)
+            data = json.loads(json_data, parse_int=lambda token: int(Decimal(token)))
         except (ValueError, RecursionError) as exc:
             error = {"type": "json_invalid", "input": json_data, "ctx": {"error": str(exc)}}
             raise ValidationError.from_exception_data(cls.__name__, [error]) from exc
         return cls.model_validate(data, **kwargs)
+
+    def model_dump_json(self, **kwargs) -> str:
+        """Write logical JSON even at the deepest nesting accepted by JsonValue."""
+        try:
+            return super().model_dump_json(**kwargs)
+        except ValueError as exc:
+            if "Maximum serialization depth exceeded" not in str(exc):
+                raise
+
+        # Python-mode dumping still applies the typed scalar serializer.
+        # json.dumps on the entire tree would impose Python's integer digit
+        # limit, so format integer leaves exactly even in deeply nested data.
+        indent = kwargs.pop("indent", None)
+        encoder = json.JSONEncoder(ensure_ascii=kwargs.pop("ensure_ascii", False), allow_nan=False)
+
+        def encode(item, level=0):
+            if type(item) is int:
+                return str(Decimal(item))
+            if not isinstance(item, (list, dict)) or not item:
+                return encoder.encode(item)
+            if isinstance(item, list):
+                left, right = "[", "]"
+                parts = (encode(v, level + 1) for v in item)
+            else:
+                left, right = "{", "}"
+                colon = ":" if indent is None else ": "
+                parts = (encoder.encode(k) + colon + encode(v, level + 1) for k, v in item.items())
+            if indent is None:
+                return left + ",".join(parts) + right
+            pad = "\n" + " " * (level * indent)
+            child = pad + " " * indent
+            return left + child + ("," + child).join(parts) + pad + right
+
+        return encode(self.model_dump(**kwargs))
 
     @model_validator(mode="wrap")
     @classmethod
