@@ -332,7 +332,21 @@ def _require_lmdb_host() -> None:
 
 
 class LmdbCollectionStorage(CollectionStorage):
-    """One ``*.mrec.lmdb`` file holding a collection."""
+    """One ``*.mrec.lmdb`` file holding a collection.
+
+    Collection and bare trajectory access require a 64-bit little-endian
+    host. On other hosts, ``open()`` and ``clear()`` raise ``RuntimeError``
+    before touching the database or its lock file.
+
+    Create an empty environment on a supported host with ``lmdb`` installed:
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from molrec.core.bindings.lmdb import LmdbCollectionStorage
+    >>> with TemporaryDirectory() as directory:
+    ...     storage = LmdbCollectionStorage(Path(directory) / "example.mrec.lmdb")
+    ...     storage.open(write=True).close()
+    """
 
     backend: ClassVar[str] = "lmdb"
 
