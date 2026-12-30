@@ -7,8 +7,10 @@ everything conforms to nothing.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable
+from functools import partial
 from typing import Any, ClassVar
 
 import numpy as np
@@ -2494,6 +2496,23 @@ def _break_first_frame(storage: Any) -> None:
         env.close()
 
 
+def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
+    """Change one system column offset, leaving the payload intact."""
+    from molrec.core.bindings.lmdb import _HEADER, ALIGN, SYSTEM_PREFIX, key
+
+    system_key = key(SYSTEM_PREFIX, 0)
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        value = txn.get(system_key)
+        magic, length = _HEADER.unpack_from(value)
+        end = _HEADER.size + length
+        header = json.loads(value[_HEADER.size : end])
+        header["blocks"]["atoms"]["columns"]["flag"][field] = at
+        text = json.dumps(header, separators=(",", ":")).encode()
+        head = _HEADER.pack(magic, len(text)) + text
+        payload = value[end + (-end) % ALIGN :]
+        txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
+
+
 @REGISTRY.suite
 class CollectionSuite(Suite):
     """Many records under one declaration (``docs/spec/collection.md``).
@@ -2917,3 +2936,24 @@ class CollectionSuite(Suite):
             tamper=_break_first_frame,
             model=CollectionModel(meta=meta, records=[record, record]),
         )
+
+        flag = _column("i32", [1, 0], validity=[True, False])
+        masked = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
+        collection = CollectionModel(
+            meta=meta, records=[RecordModel(meta=MetaModel(), system=masked)]
+        )
+        for field in ("offset", "validity"):
+            for reason, at in (
+                ("negative", -8),
+                ("fractional", 0.5),
+                ("misaligned", 1),
+                ("past-end", 24),
+            ):
+                yield Case(
+                    id=f"reject-lmdb-{field}-{reason}",
+                    exercises=f"refuse a {reason} byte displacement in {field}",
+                    expect_violation="bad_offset",
+                    backends=("lmdb",),
+                    tamper=partial(_break_buffer_offset, field=field, at=at),
+                    model=collection,
+                )

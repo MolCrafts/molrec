@@ -29,6 +29,7 @@ molrec[lmdb]``).
 from __future__ import annotations
 
 import json
+import math
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,13 +216,15 @@ def encode_frame(
 
 
 def _buffer(
-    view: memoryview, payload: int, at: int, dtype: str, shape: tuple[int, ...]
+    view: memoryview, payload: int, at: object, dtype: str, shape: tuple[int, ...]
 ) -> np.ndarray:
     """One column buffer at ``at`` bytes into the payload, viewed in place."""
+    if type(at) is not int or at < 0:
+        raise ValueError("buffer offset must be a nonnegative integer")
     if at % ALIGN:
         raise ValueError(f"offset {at} is not a multiple of 8")
     numpy_dtype = np.dtype(NUMPY_DTYPE[dtype]).newbyteorder("<")
-    count = int(np.prod(shape))
+    count = math.prod(shape)
     begin = payload + at
     if begin + count * numpy_dtype.itemsize > len(view):
         raise ValueError("buffer runs past the value")
@@ -236,8 +239,17 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
     """Decode one frame-bytes value; numeric columns are views where aligned.
 
     Raises:
-        ValueError: unknown magic, a dtype outside the closed set, a misaligned
-            offset, or a buffer that runs past the value.
+        ValueError: unknown magic, a dtype outside the closed set, or an
+            invalid buffer. Numeric and validity offsets must be nonnegative
+            integers divisible by eight, measured from the payload start.
+            The entire buffer must fit in the value.
+
+    Example:
+        >>> flag = ColumnModel(dtype="i16", shape=(2,), values=np.array([3, 7], dtype="i2"))
+        >>> block = BlockModel(count=2, columns={"flag": flag})
+        >>> value = encode_frame({"atoms": block}, {})
+        >>> decode_frame(value).blocks["atoms"].columns["flag"].values.tolist()
+        [3, 7]
     """
     view = memoryview(value)
     if len(view) < _HEADER.size:
@@ -261,12 +273,12 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
                 values = np.asarray(spec["values"], dtype=str).reshape(shape)
             else:
                 try:
-                    values = _buffer(view, payload, int(spec["offset"]), dtype, shape)
+                    values = _buffer(view, payload, spec["offset"], dtype, shape)
                 except ValueError as exc:
                     raise ValueError(f"{name}/{column_name}: {exc}") from None
             validity = None
             if "validity" in spec:
-                validity = _buffer(view, payload, int(spec["validity"]), "bool", (shape[0],))
+                validity = _buffer(view, payload, spec["validity"], "bool", (shape[0],))
             # Stored values come back exactly: a reader never re-rounds.
             columns[column_name] = ColumnModel.model_validate(
                 {
