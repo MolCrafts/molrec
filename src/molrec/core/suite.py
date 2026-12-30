@@ -2501,20 +2501,16 @@ def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
     from molrec.core.bindings.lmdb import _HEADER, ALIGN, SYSTEM_PREFIX, key
 
     system_key = key(SYSTEM_PREFIX, 0)
-    env = storage.open(write=True)
-    try:
-        with env.begin(write=True) as txn:
-            value = txn.get(system_key)
-            magic, length = _HEADER.unpack_from(value)
-            end = _HEADER.size + length
-            header = json.loads(value[_HEADER.size : end])
-            header["blocks"]["atoms"]["columns"]["flag"][field] = at
-            text = json.dumps(header, separators=(",", ":")).encode()
-            head = _HEADER.pack(magic, len(text)) + text
-            payload = value[end + (-end) % ALIGN :]
-            txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
-    finally:
-        env.close()
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        value = txn.get(system_key)
+        magic, length = _HEADER.unpack_from(value)
+        end = _HEADER.size + length
+        header = json.loads(value[_HEADER.size : end])
+        header["blocks"]["atoms"]["columns"]["flag"][field] = at
+        text = json.dumps(header, separators=(",", ":")).encode()
+        head = _HEADER.pack(magic, len(text)) + text
+        payload = value[end + (-end) % ALIGN :]
+        txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
 
 
 @REGISTRY.suite
