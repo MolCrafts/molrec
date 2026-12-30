@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -128,6 +129,9 @@ def encode_frame(
 ) -> bytes:
     """One frame as ``magic | u32 header length | JSON header | pad | buffers``.
 
+    Boolean data and validity masks are written as 0 or 1, even when NumPy
+    stores true with a different nonzero byte. Input arrays are unchanged.
+
     Args:
         blocks: The blocks this value carries.
         meta: The meta document: already in its typed JSON forms (a
@@ -146,6 +150,10 @@ def encode_frame(
     header_blocks: dict[str, Any] = {}
     buffers: list[bytes] = []
     offset = 0
+
+    def bool_bytes(array: np.ndarray) -> bytes:
+        # A contiguous bool array can still contain noncanonical true bytes.
+        return array.astype(np.uint8).tobytes()
 
     def land(raw: bytes) -> int:
         """Append one buffer, padded to the next multiple of 8; its offset."""
@@ -174,9 +182,11 @@ def encode_frame(
                     else values,
                     dtype=np.dtype(NUMPY_DTYPE[column.dtype]).newbyteorder("<"),
                 )
-                entry["offset"] = land(array.tobytes())
+                entry["offset"] = land(
+                    bool_bytes(array) if column.dtype == "bool" else array.tobytes()
+                )
             if column.validity is not None:
-                entry["validity"] = land(np.ascontiguousarray(column.validity, "bool").tobytes())
+                entry["validity"] = land(bool_bytes(np.asarray(column.validity, dtype=bool)))
             if column.precision is not None:
                 entry["precision"] = column.precision
             if column.unit is not None:
@@ -236,6 +246,14 @@ def _buffer(
     begin = payload + at
     if begin + count * numpy_dtype.itemsize > len(view):
         raise ValueError("buffer runs past the value")
+    if dtype == "bool":
+        # Negative counts would make NumPy read through the end of the frame.
+        if count < 0:
+            raise ValueError("negative bool buffer length")
+        raw = np.frombuffer(view, dtype=np.uint8, count=count, offset=begin)
+        if raw.max(initial=0) > 1:
+            raise ValueError("bool bytes must be 0 or 1")
+        return raw.view(np.bool_).reshape(shape)
     return (
         np.frombuffer(view, dtype=numpy_dtype, count=count, offset=begin)
         .reshape(shape)
@@ -261,14 +279,16 @@ def decode_frame(value: bytes | memoryview, *, collection_index: bool = False) -
             count, shape or buffer. Counts and dimensions must be nonnegative
             JSON integers. Numeric and validity offsets must be nonnegative
             integers divisible by eight, measured from the payload start.
-            The entire buffer must fit in the value.
+            The entire buffer must fit in the value. The LMDB reader accepts
+            only 0 and 1 in boolean data and validity masks, including masks
+            on string columns. Padding bytes are ignored.
 
     Example:
-        >>> flag = ColumnModel(dtype="i16", shape=(2,), values=np.array([3, 7], dtype="i2"))
+        >>> flag = ColumnModel(dtype="bool", shape=(2,), values=np.array([False, True]))
         >>> block = BlockModel(count=2, columns={"flag": flag})
         >>> value = encode_frame({"atoms": block}, {})
         >>> decode_frame(value).blocks["atoms"].columns["flag"].values.tolist()
-        [3, 7]
+        [False, True]
     """
     view = memoryview(value)
     if len(view) < _HEADER.size:
@@ -354,8 +374,30 @@ def decode_frame(value: bytes | memoryview, *, collection_index: bool = False) -
 # ---------------------------------------------------------------------------
 
 
+_HOST = (struct.calcsize("P"), sys.byteorder)
+
+
+def _require_lmdb_host() -> None:
+    if _HOST != (8, "little"):
+        raise RuntimeError("LMDB requires a 64-bit little-endian host")
+
+
 class LmdbCollectionStorage(CollectionStorage):
-    """One ``*.mrec.lmdb`` file holding a collection."""
+    """One ``*.mrec.lmdb`` file holding a collection.
+
+    Collection and bare trajectory access require a 64-bit little-endian
+    host. On other hosts, ``open()`` and ``clear()`` raise ``RuntimeError``
+    before touching the database or its lock file.
+
+    Create an empty environment on a supported host with ``lmdb`` installed:
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from molrec.core.bindings.lmdb import LmdbCollectionStorage
+    >>> with TemporaryDirectory() as directory:
+    ...     storage = LmdbCollectionStorage(Path(directory) / "example.mrec.lmdb")
+    ...     storage.open(write=True).close()
+    """
 
     backend: ClassVar[str] = "lmdb"
 
@@ -372,6 +414,7 @@ class LmdbCollectionStorage(CollectionStorage):
 
     def open(self, *, write: bool = False) -> Any:
         """The LMDB environment, single file, one unnamed database."""
+        _require_lmdb_host()
         import lmdb
 
         if write:
@@ -388,6 +431,7 @@ class LmdbCollectionStorage(CollectionStorage):
         )
 
     def clear(self) -> None:
+        _require_lmdb_host()
         for suffix in ("", "-lock"):
             target = Path(str(self._path) + suffix)
             if target.exists():
