@@ -45,6 +45,7 @@ Reserved counters: non-negative JSON integers. Extra counters go under
 `status.progress`, an object of named numbers. Progress values may be
 negative or fractional. Booleans, strings and non-finite values are invalid
 for both counters and progress. Write a counter as `2`, never `2.0`.
+Omit unset `epoch`, `global_step` and `progress` keys. Explicit `null` is invalid.
 
 The Python model checks these types when validating a document, including
 one read from Zarr record attributes. For example,

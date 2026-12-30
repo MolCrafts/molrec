@@ -41,20 +41,12 @@
     }
   },
   "additionalProperties": true,
-  "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists. Both counters take non-negative integers.\nProgress maps names to integers or finite floats. Neither counters nor\nprogress accept booleans or strings. Producer keys are preserved.",
+  "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists. Both counters take non-negative integers.\nProgress maps names to integers or finite floats. Neither counters nor\nprogress accept nulls, booleans or strings. Producer keys are preserved.",
   "properties": {
     "epoch": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Epoch"
+      "minimum": 0,
+      "title": "Epoch",
+      "type": "integer"
     },
     "error": {
       "anyOf": [
@@ -81,17 +73,9 @@
       "title": "Finished At"
     },
     "global_step": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Global Step"
+      "minimum": 0,
+      "title": "Global Step",
+      "type": "integer"
     },
     "message": {
       "anyOf": [
@@ -106,26 +90,18 @@
       "title": "Message"
     },
     "progress": {
-      "anyOf": [
-        {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              }
-            ]
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
           },
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Progress"
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "title": "Progress",
+      "type": "object"
     },
     "stage": {
       "anyOf": [

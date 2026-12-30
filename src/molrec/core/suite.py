@@ -2252,6 +2252,9 @@ class RecordSuite(Suite):
             model=run,
         )
         for field, kind, value in (
+            ("epoch", "null", None),
+            ("global_step", "null", None),
+            ("progress", "null", None),
             ("epoch", "float", 2.0),
             ("global_step", "boolean", True),
             ("global_step", "string", "2"),
