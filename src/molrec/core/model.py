@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from enum import StrEnum
+from types import NoneType
 from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
@@ -29,15 +30,18 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    NonNegativeInt,
+    InstanceOf,
     PrivateAttr,
+    StrictFloat,
     StrictInt,
     TypeAdapter,
     ValidationInfo,
     WithJsonSchema,
+    field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from molrec import jsonvalue
 from molrec.arrays import NdArray, arrays_equal, arrays_identical
@@ -1804,21 +1808,37 @@ class ErrorModel(DocumentModel):
     traceback: str | None = None
 
 
+# None represents omission in Python only. Defaults bypass field validation.
+_Counter = Annotated[StrictInt, Field(ge=0)] | SkipJsonSchema[None]
+# StrictFloat alone accepts Python objects with __float__, including numpy booleans.
+_ProgressFloat = Annotated[InstanceOf[StrictFloat], Field(allow_inf_nan=False)]
+
+
 class StatusModel(DocumentModel):
     """The lifecycle document (``docs/spec/status.md``). ``state`` is required
-    whenever the section exists; the other named keys are typed, and every key
-    a producer adds is preserved as given."""
+    whenever the section exists. Both counters take non-negative integers.
+    Progress maps names to integers or finite floats. Neither counters nor
+    progress accept nulls, booleans or strings. Producer keys are preserved."""
 
     state: str
     stage: str | None = None
-    epoch: NonNegativeInt | None = None
-    global_step: NonNegativeInt | None = None
-    progress: dict[str, StrictInt | float] | None = None
+    epoch: _Counter = Field(default_factory=NoneType)
+    global_step: _Counter = Field(default_factory=NoneType)
+    progress: dict[str, StrictInt | _ProgressFloat] | SkipJsonSchema[None] = Field(
+        default_factory=NoneType
+    )
     message: str | None = None
     started_at: Timestamp | None = None
     updated_at: Timestamp | None = None
     finished_at: Timestamp | None = None
     error: ErrorModel | None = None
+
+    @field_validator("epoch", "global_step", "progress")
+    @classmethod
+    def _omit_if_unset(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("omit an unset status field instead of writing null")
+        return value
 
 
 #: The ``method.type`` whose document is a list of stages.
