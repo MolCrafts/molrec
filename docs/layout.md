@@ -845,6 +845,49 @@ original spelling, including leap seconds such as `2017-01-01T00:59:60+01:00`.
 The shared timestamp validator checks the UTC insertion dates through
 December 2016. This API does no file I/O.
 
+### Reading and appending live metrics
+
+Use `MetricWal` for a local JSONL file. A record uses
+`metrics/metrics.jsonl` under its live root. Pass the record's `meta` to
+check custom types. For a host, pass the directory containing `artifacts`,
+such as `executions/<id>`. The default file is `artifacts/metrics.mlp.jsonl`.
+Supply a single filename stem to change it. This file is the host's only
+metrics store.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.model import MetaModel
+from molrec.metrics.wal import MetricWal
+
+event = dict(type="scalar", key="train/loss", step=1, wall_time="2026-08-04T12:00:00Z", value=0.5)
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    record = MetricWal.record(root / "run.mrec", meta=MetaModel())
+    host = MetricWal.host(root / "executions" / "1", stem="train")
+    for log in (record, host):
+        with log.writer() as writer:
+            writer.append(event)
+            writer.append(event | {"value": 0.25})
+        history = log.read()
+        assert history.lines == 2 and history.bytes == log.path.stat().st_size
+        assert [e.value for e in history.events] == [0.5, 0.25]
+        assert [e.value for e in history.series["train/loss"]] == [0.25]
+```
+
+Allow only one writer at a time. Opening it validates the complete history
+and removes any unterminated suffix. Each append flushes a compact UTF-8
+line for live readers. Reopen after an I/O failure. Both operations raise
+`ValueError` for corrupt complete lines. A reader ignores an unterminated
+suffix and returns empty history with `exists=False` for a missing file.
+
+`line_ends` gives cumulative byte counts through each LF, including blank
+lines. `event_lines` gives the one-based line numbers of the events.
+The record example exercises only the live log. The API does not create a
+Zarr record, densify series or reconcile a catalog watermark. For closed
+record curves, see [Metrics](spec/metrics.md#the-catalog).
+
 ## A collection in LMDB
 
 A training set is thousands of small records read in shuffled order. A
