@@ -98,12 +98,9 @@ def test_integer_time_flags_are_caught() -> None:
         def read(self, storage: ZarrObservableStorage) -> Any:
             model = super().read(storage)
             for name, observable in model.observables.items():
-                meta = observable.meta
-                model.observables[name] = observable.model_copy(
-                    update={
-                        "meta": meta.model_copy(update={"time_dependent": int(meta.time_dependent)})
-                    }
-                )
+                flag = int(observable.meta.time_dependent)
+                meta = observable.meta.model_copy(update={"time_dependent": flag})
+                model.observables[name] = observable.model_copy(update={"meta": meta})
             return model
 
     failures = _run(IntegerFlags()).failures
@@ -174,15 +171,11 @@ def test_time_dependent_requires_a_boolean(observable_meta, patch, source, tmp_p
     doc = observable_meta | patch
     if source == "zarr":
         storage = ZarrObservableStorage(tmp_path / "o.mrec")
-        codec = ZarrObservablesCodec()
-        meta = ObservableMetaModel(**observable_meta, time_dependent=False)
-        data = molrec.core.model.ArrayModel(dtype="f64", shape=(2,), values=np.array([1.0, 2.0]))
-        codec.write(
-            ObservablesModel(observables={"ir": ObservableModel(meta=meta, data=data)}), storage
-        )
-        attrs = storage.root(mode="r+")["observables/meta/ir"].attrs
-        attrs.clear()
-        attrs.update(doc)
+        root = storage.root(mode="w")
+        root.create_group("meta")
+        group = root.create_group("observables")
+        group.create_group("meta/ir", attributes=doc)
+        group.create_array("ir", data=np.array([1.0, 2.0]))
 
     with pytest.raises(ValidationError) as exc:
         if source == "python":
@@ -190,7 +183,7 @@ def test_time_dependent_requires_a_boolean(observable_meta, patch, source, tmp_p
         elif source == "json":
             ObservableMetaModel.model_validate_json(json.dumps(doc))
         else:
-            codec.read(storage)
+            ZarrObservablesCodec().read(storage)
     assert [error["loc"] for error in exc.value.errors()] == [("time_dependent",)]
 
 
