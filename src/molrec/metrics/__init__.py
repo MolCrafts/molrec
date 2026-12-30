@@ -18,7 +18,6 @@ from pydantic import (
 
 from molrec import jsonvalue
 from molrec.core.model import MetaModel, Timestamp, _ascii_folded
-from molrec.safe_name import safe_name
 
 __all__ = ["MetricEvent", "MetricSeries"]
 
@@ -63,7 +62,7 @@ class MetricEvent(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, allow_inf_nan=False, extra="forbid")
 
     type: str = Field(min_length=1)
-    key: str
+    key: str = Field(min_length=1)
     step: int | None = None
     wall_time: Timestamp
     value: object
@@ -116,12 +115,6 @@ class MetricEvent(BaseModel):
             return left + child + ("," + child).join(parts) + pad + right
 
         return encode(self.model_dump(**kwargs))
-
-    @field_validator("key")
-    @classmethod
-    def _key(cls, key: str) -> str:
-        safe_name(key)
-        return key
 
     @field_validator("step")
     @classmethod
