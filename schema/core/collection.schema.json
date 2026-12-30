@@ -1046,6 +1046,45 @@
       "title": "MethodModel",
       "type": "object"
     },
+    "MetricsNodeModel": {
+      "description": "The metrics group and its optional plain file, ``metrics/metrics.jsonl``.\n\n``wal`` holds the complete file bytes, including history before the\nwatermark in ``attributes[\"wal\"]``. None means absent, b\"\" means empty.",
+      "properties": {
+        "arrays": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ArrayNodeModel"
+          },
+          "title": "Arrays",
+          "type": "object"
+        },
+        "attributes": {
+          "additionalProperties": true,
+          "title": "Attributes",
+          "type": "object"
+        },
+        "groups": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeModel"
+          },
+          "title": "Groups",
+          "type": "object"
+        },
+        "wal": {
+          "anyOf": [
+            {
+              "format": "binary",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wal"
+        }
+      },
+      "title": "MetricsNodeModel",
+      "type": "object"
+    },
     "ModuleModel": {
       "additionalProperties": true,
       "description": "A shared interpretation beyond this specification that the record uses,\nkeyed by its name under ``meta/modules``: optionally the URL of its\nspecification, plus module-specific keys.",
@@ -1266,7 +1305,7 @@
           ]
         }
       ],
-      "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\n-- the catalog document, the dense series and the live WAL of\n``docs/spec/metrics.md`` -- is carried verbatim as a :class:`NodeModel`:\nmolrec does not interpret run-local monitoring, it only never loses it.",
+      "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\n-- the catalog document, the dense series and the live WAL of\n``docs/spec/metrics.md`` -- is carried verbatim as a\n:class:`MetricsNodeModel` without replaying events.",
       "properties": {
         "forcefield": {
           "anyOf": [
@@ -1307,7 +1346,7 @@
         "metrics": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NodeModel"
+              "$ref": "#/$defs/MetricsNodeModel"
             },
             {
               "type": "null"

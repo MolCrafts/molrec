@@ -41,6 +41,7 @@ import math
 import os
 import shutil
 import uuid
+import warnings
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -50,6 +51,9 @@ from typing import Any, ClassVar
 import numpy as np
 import zarr
 from zarr.codecs import Crc32cCodec, GzipCodec, ZstdCodec
+from zarr.core.buffer import default_buffer_prototype
+from zarr.core.sync import sync
+from zarr.errors import ZarrUserWarning
 
 from molrec import jsonvalue
 from molrec.binding import Binding, Codec
@@ -79,6 +83,7 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
     NodeModel,
     RecordModel,
     SequenceBlockModel,
@@ -1312,6 +1317,7 @@ RECORD_STATUS = "status"
 RECORD_METHOD = "method"
 RECORD_OBSERVABLES = "observables"
 RECORD_METRICS = "metrics"
+METRICS_WAL = "metrics.jsonl"
 
 #: The root sections the contract interprets; any other root group is
 #: preserved as a :class:`~molrec.core.model.NodeModel`.
@@ -1410,6 +1416,7 @@ class ZarrRecordCodec(Codec):
         self._forcefields = ZarrForceFieldCodec()
 
     def write(self, model: RecordModel, storage: ZarrRecordStorage) -> None:
+        """Publish the record and any plain metrics WAL together."""
         require_stated_units(model, model.meta.units)
         with storage.replaced() as root:
             self._write_sections(root, model)
@@ -1420,7 +1427,11 @@ class ZarrRecordCodec(Codec):
             if section is not None:
                 root.create_group(name).attrs.update(document(section))
         if model.metrics is not None:
-            write_node(root.create_group(RECORD_METRICS), model.metrics)
+            metrics = root.create_group(RECORD_METRICS)
+            write_node(metrics, model.metrics)
+            if model.metrics.wal is not None:
+                buffer = default_buffer_prototype().buffer.from_bytes(model.metrics.wal)
+                sync((metrics.store_path / METRICS_WAL).set(buffer))
         if model.observables is not None:
             self._observables().write_into(root.create_group(RECORD_OBSERVABLES), model.observables)
         # Sections the contract does not define go back exactly as they came.
@@ -1442,6 +1453,7 @@ class ZarrRecordCodec(Codec):
             self._forcefields.write_into(root.create_group(FORCEFIELD_GROUP), model.forcefield)
 
     def read(self, storage: ZarrRecordStorage) -> RecordModel:
+        """Read a directory or packed record, retaining the WAL without replay."""
         root = storage.root(mode="r")
         meta = dict(root[RECORD_META].attrs) if RECORD_META in root else {}
         record = RecordModel(
@@ -1463,7 +1475,7 @@ class ZarrRecordCodec(Codec):
             observables=self._observables().read_from(root[RECORD_OBSERVABLES])
             if RECORD_OBSERVABLES in root
             else None,
-            metrics=read_node(root[RECORD_METRICS]) if RECORD_METRICS in root else None,
+            metrics=self._read_metrics(root[RECORD_METRICS]) if RECORD_METRICS in root else None,
             **{
                 name: read_node(member)
                 for name, member in root.members()
@@ -1472,6 +1484,24 @@ class ZarrRecordCodec(Codec):
         )
         require_stated_units(record, record.meta.units)
         return record
+
+    @staticmethod
+    def _read_metrics(group: zarr.Group) -> MetricsNodeModel:
+        wal = sync((group.store_path / METRICS_WAL).get())
+        # Zarr warns about non-node files during member enumeration.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                r"Object at metrics\.jsonl is not recognized as a component",
+                ZarrUserWarning,
+            )
+            node = read_node(group)
+        return MetricsNodeModel(
+            attributes=node.attributes,
+            arrays=node.arrays,
+            groups=node.groups,
+            wal=wal.to_bytes() if wal is not None else None,
+        )
 
     @staticmethod
     def _observables() -> Codec:

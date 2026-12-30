@@ -20,7 +20,7 @@ from pydantic import BaseModel
 import molrec
 from molrec.core.bindings.zarr import ZarrFrameBinding, ZarrFrameCodec, ZarrFrameStorage
 from molrec.core.model import NUMPY_DTYPE, BlockModel, ColumnModel, FrameModel
-from molrec.core.suite import FrameSuite
+from molrec.core.suite import FrameSuite, RecordSuite
 from molrec.refusal import as_refusal
 from molrec.registry import REGISTRY
 from molrec.report import Violation
@@ -66,6 +66,16 @@ def _failed(report: molrec.report.Report, direction: str) -> set[str]:
 def _negatives(module: str) -> set[str]:
     suite = REGISTRY.suite_for(module)()
     return {case.id for case in suite.cases() if case.expect_violation}
+
+
+def test_record_suite_detects_missing_or_reordered_wal() -> None:
+    suite = RecordSuite()
+    expected = next(case.model for case in suite.cases() if case.id == "metrics-wal")
+    lines = expected.metrics.wal.splitlines(keepends=True)
+    for wal in (None, b"".join(reversed(lines))):
+        metrics = expected.metrics.model_copy(update={"wal": wal})
+        actual = expected.model_copy(update={"metrics": metrics})
+        assert [v.path for v in suite.compare(expected, actual)] == ["/metrics/wal"]
 
 
 # ---------------------------------------------------------------------------

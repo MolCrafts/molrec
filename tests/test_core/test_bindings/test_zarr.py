@@ -11,6 +11,7 @@ always-present ``meta/`` group, and the reader's refusal of a non-monotonic ``of
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,13 +19,16 @@ import numpy as np
 import pytest
 import zarr
 
+from molrec.compare import diff
 from molrec.core.bindings.zarr import (
+    PackedRecordStorage,
     ZarrFrameCodec,
     ZarrFrameStorage,
     ZarrRecordCodec,
     ZarrRecordStorage,
     ZarrTrajectoryCodec,
     ZarrTrajectoryStorage,
+    pack,
     read_block,
     write_block,
 )
@@ -38,11 +42,14 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
+    NodeModel,
     RecordModel,
     StatusModel,
     TrajectoryBoxModel,
     TrajectoryModel,
 )
+from molrec.core.suite import _metric_array
 
 
 def _atoms(*xs: float) -> BlockModel:
@@ -479,7 +486,7 @@ def test_a_trajectory_mask_is_dense_over_the_rows(tmp_path: Path) -> None:
 
 
 def test_the_record_codec_carries_unknown_content_through(tmp_path: Path) -> None:
-    from molrec.core.model import ArrayNodeModel, NodeModel
+    from molrec.core.model import ArrayNodeModel
 
     vendor = NodeModel(
         attributes={"tool": "x", "maybe": None},
@@ -520,6 +527,89 @@ def test_the_record_codec_carries_unknown_content_through(tmp_path: Path) -> Non
     assert back.model_extra == {"x_vendor": vendor}
 
 
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("history", ["golden", "extended", "empty", "absent", "no-metrics"])
+def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> None:
+    fixture = Path(__file__).resolve().parents[3] / "fixtures/run-minimal"
+    golden = (fixture / "metrics/metrics.jsonl").read_bytes()
+    catalog = json.loads((fixture / "attrs/metrics.summary.json").read_bytes())
+    assert len(golden) == 233 and golden.count(b"\n") == 3 and golden.endswith(b"\n")
+    assert hashlib.sha256(golden).hexdigest() == (
+        "2c17c0390c815fab06622e47cd32196cbb53a86938f530c17a43f78d84d4db9c"
+    )
+    assert catalog["wal"] == {"lines": 3, "bytes": 233}
+    wal = golden
+    if history == "extended":
+        prefix = golden + (
+            b'{"t":"scalar","k":"train/loss","s":2,"w":"2026-08-04T00:00:02+00:00",'
+            b'"v":0.250,"tags":{"split":"a"}}\n'
+            b'{"t":"note","k":"review","w":"2026-08-04T00:00:03Z","v":{"ok":true}}\n'
+        )
+        catalog["wal"] = {"lines": prefix.count(b"\n"), "bytes": len(prefix)}
+        wal = prefix + b'{"t":"scalar","k":"train/loss","s":3,"w":"2026-08-04T00:00:04Z","v":0.2}\n'
+    elif history != "golden":
+        del catalog["wal"]
+        wal = b"" if history == "empty" else None
+
+    first, second = "2026-08-04T00:00:01+00:00", "2026-08-04T00:00:02+00:00"
+    groups = {
+        name: NodeModel(
+            arrays={
+                "train%2Floss": _metric_array(dtype, train),
+                "eval%2FMAE": _metric_array(dtype, evaluation),
+            }
+        )
+        for name, dtype, train, evaluation in [
+            ("series", "f64", [0.5, 0.25], [0.1]),
+            ("steps", "i64", [1, 2], [2]),
+            ("wall_time", "string", [first, second], [second]),
+        ]
+    }
+    record = RecordModel(
+        meta=MetaModel(modules={"note": {}}),
+        status=StatusModel(state="running"),
+        method=MethodModel(
+            type="training", description="fit", engine={"name": "trainer", "version": "1"}
+        ),
+        metrics=None if history == "no-metrics" else NodeModel(attributes=catalog, groups=groups),
+    )
+    codec = ZarrRecordCodec()
+    source = ZarrRecordStorage(tmp_path / "source.mrec")
+    codec.write(record, source)
+    if wal is not None:
+        (source.path / "metrics/metrics.jsonl").write_bytes(wal)
+    if packed:
+        archive = tmp_path / "source.mrec.zip"
+        pack(source.path, archive)
+        source = PackedRecordStorage(archive)
+        with pytest.raises(ValueError, match="read-only"):
+            codec.write(record, source)
+
+    target = ZarrRecordStorage(tmp_path / "copy.mrec")
+    copied = codec.read(source)
+    codec.write(copied, target)
+    metrics = target.path / "metrics"
+    plain = metrics / "metrics.jsonl"
+    if wal is None:
+        assert not plain.exists()
+    else:
+        assert plain.read_bytes() == wal
+    assert not (plain / "zarr.json").exists()
+    assert not (metrics / "index.json").exists()
+    if record.metrics is None:
+        assert not metrics.exists()
+    else:
+        assert record.metrics.wal is None
+        assert record.metrics.groups == groups
+        assert record.metrics.attributes == catalog
+        assert copied.metrics.wal == wal
+        record = record.model_copy(
+            update={"metrics": record.metrics.model_copy(update={"wal": wal})}
+        )
+    assert not diff(record, copied)
+    assert not diff(record, codec.read(target))
+
+
 class TestPublishing:
     """A one-shot write builds beside the record and renames it into place
     (``docs/spec/chunking.md``, publishing): the ``*.mrec`` name never holds a
@@ -553,6 +643,27 @@ class TestPublishing:
         assert back.frame.blocks["atoms"].columns["x"].values.tolist() == [1.0]
         assert back.trajectory is not None
         assert [entry.name for entry in tmp_path.iterdir()] == ["run.mrec"]
+
+    def test_failed_wal_write_leaves_the_previous_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = ZarrRecordStorage(tmp_path / "run.mrec")
+        codec = ZarrRecordCodec()
+        original = self._record(1.0)
+        codec.write(original, storage)
+        store_set = zarr.storage.StorePath.set
+
+        async def fail_wal(path, value):
+            if path.path == "metrics/metrics.jsonl":
+                raise OSError("disk full")
+            await store_set(path, value)
+
+        monkeypatch.setattr(zarr.storage.StorePath, "set", fail_wal)
+        updated = self._record(2.0).model_copy(update={"metrics": MetricsNodeModel(wal=b"")})
+        with pytest.raises(OSError, match="disk full"):
+            codec.write(updated, storage)
+        assert codec.read(storage) == original
+        assert list(tmp_path.iterdir()) == [storage.path]
 
     def test_a_failed_first_write_publishes_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

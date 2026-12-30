@@ -46,6 +46,7 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
     NodeModel,
     RecordModel,
     SequenceBlockModel,
@@ -2289,7 +2290,7 @@ class RecordSuite(Suite):
         )
 
         loss = safe_name("train/loss")
-        yield Case(
+        dense = Case(
             id="metrics-series",
             exercises="a closed metrics section keeps its catalog, the f64 series, the i64 "
             "steps and the RFC 3339 times, under the series key's safe name",
@@ -2298,7 +2299,6 @@ class RecordSuite(Suite):
                 status=StatusModel(state="succeeded"),
                 metrics=NodeModel(
                     attributes={
-                        "wal": {"lines": 2, "bytes": 10},
                         "series": {
                             "train/loss": {
                                 "type": "scalar",
@@ -2323,6 +2323,33 @@ class RecordSuite(Suite):
                             }
                         ),
                     },
+                ),
+            ),
+        )
+
+        yield dense
+
+        history = (
+            b'{"t":"scalar","k":"train/loss","s":1,"w":"2026-08-04T00:00:01+00:00",'
+            b'"v":0.5,"tags":{"split":"a"}}\n'
+            b'{"t":"note","k":"review","w":"2026-08-04T00:00:01Z","v":{"ok":true}}\n'
+            b'{"t":"scalar","k":"train/loss","s":2,"w":"2026-08-04T00:00:02+00:00","v":0.25}\n'
+        )
+        yield Case(
+            id="metrics-wal",
+            exercises="the plain WAL keeps tags and custom events below the watermark "
+            "and newer lines in log order",
+            model=RecordModel(
+                meta=MetaModel(units=_RECORD_UNITS, modules={"note": {}}),
+                status=StatusModel(state="running"),
+                metrics=MetricsNodeModel(
+                    attributes={
+                        **dense.model.metrics.attributes,
+                        "wal": {"lines": history.count(b"\n"), "bytes": len(history)},
+                    },
+                    groups=dense.model.metrics.groups,
+                    wal=history
+                    + b'{"t":"scalar","k":"train/loss","s":3,"w":"2026-08-04T00:00:03Z","v":0.1}\n',
                 ),
             ),
         )

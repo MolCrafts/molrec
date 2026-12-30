@@ -793,6 +793,37 @@ metrics/metrics.jsonl:
   log; lines appended past the watermark would be newer, and a reader would
   add them.
 
+### Copying a run with its log
+
+`ZarrRecordCodec.read` reads a directory (`ZarrRecordStorage`) or a read-only
+archive (`PackedRecordStorage`). For a record with metrics, `record.metrics.wal`
+holds the whole plain file in memory as bytes, including tags and custom
+events before the watermark. An absent file gives `None` and stays absent
+on write. An empty file gives `b""` and stays empty. The catalog watermark
+lives separately in `record.metrics.attributes["wal"]` when present.
+
+Writing the record to a fresh directory copies the log in order, without
+replaying events, changing the dense arrays or advancing the watermark.
+For example, this copies a running job with a single live event.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.bindings.zarr import ZarrRecordCodec, ZarrRecordStorage
+from molrec.core.model import MetricsNodeModel, RecordModel
+
+wal = b'{"t":"scalar","k":"loss","s":1,"w":"2026-08-04T00:00:01Z","v":0.5}\n'
+record = RecordModel(meta={}, status={"state": "running"}, metrics=MetricsNodeModel(wal=wal))
+codec = ZarrRecordCodec()
+with TemporaryDirectory() as work:
+    source = ZarrRecordStorage(Path(work) / "run.mrec")
+    target = ZarrRecordStorage(Path(work) / "copy.mrec")
+    codec.write(record, source)
+    codec.write(codec.read(source), target)
+    assert (target.path / "metrics/metrics.jsonl").read_bytes() == wal
+```
+
 The rules: [Observables](spec/observables.md),
 [Metrics](spec/metrics.md), [Metrics WAL](spec/metrics-wal.md),
 [Status](spec/status.md), [Method](spec/method.md).

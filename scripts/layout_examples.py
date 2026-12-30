@@ -70,6 +70,7 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
     NodeModel,
     RecordModel,
     SequenceBlockModel,
@@ -438,13 +439,14 @@ def run_wal() -> bytes:
     return (RUN_FIXTURE / "metrics" / "metrics.jsonl").read_bytes()
 
 
-def metrics_node() -> NodeModel:
+def metrics_node() -> MetricsNodeModel:
     """The fixture's WAL densified (``docs/spec/metrics.md``): one f64 series,
     one i64 step and one RFC 3339 time per point, per key, later duplicate
     step winning; the catalog is the fixture's own, its watermark covering
     every line."""
     points: dict[str, dict[Any, dict[str, Any]]] = {}
-    for line in run_wal().decode().splitlines():
+    wal = run_wal()
+    for line in wal.decode().splitlines():
         event = json.loads(line)
         points.setdefault(event["k"], {})[event.get("s", object())] = event
     series, steps, times = {}, {}, {}
@@ -454,7 +456,8 @@ def metrics_node() -> NodeModel:
         series[name] = _node_array("f64", [event["v"] for event in rows])
         steps[name] = _node_array("i64", [event["s"] for event in rows])
         times[name] = _node_array("string", [event["w"] for event in rows])
-    return NodeModel(
+    return MetricsNodeModel(
+        wal=wal,
         attributes=_fixture("metrics.summary.json"),
         groups={
             "series": NodeModel(arrays=series),
@@ -823,7 +826,6 @@ SECTION_KINDS = {
 def block_overview(work: Path) -> str:
     root = work / "tour.mrec"
     ZarrRecordCodec().write(overview_record(), ZarrRecordStorage(root))
-    (root / "metrics" / "metrics.jsonl").write_bytes(run_wal())
     root_attrs = json.loads((root / "zarr.json").read_text(encoding="utf-8"))["attributes"]
     lines = [f"tour.mrec/          the root group; its attributes: {compact(root_attrs)}"]
     sections = sorted((p for p in root.iterdir() if p.name != "zarr.json"), key=_order)
@@ -995,9 +997,9 @@ def block_observables(work: Path) -> str:
 def block_metrics(work: Path) -> str:
     root = work / "fit.mrec"
     ZarrRecordCodec().write(run_record(), ZarrRecordStorage(root))
-    (root / "metrics" / "metrics.jsonl").write_bytes(run_wal())
     tree = zarr_tree(root, "fit.mrec/", only=["meta", "status", "method", "metrics"])
-    wal = ["", "metrics/metrics.jsonl:", *run_wal().decode().splitlines()]
+    lines = (root / "metrics/metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    wal = ["", "metrics/metrics.jsonl:", *lines]
     return fence(tree + wal)
 
 

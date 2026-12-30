@@ -1956,6 +1956,16 @@ class NodeModel(BaseModel):
         return self
 
 
+class MetricsNodeModel(NodeModel):
+    """The metrics group and its optional plain file, ``metrics/metrics.jsonl``.
+
+    ``wal`` holds the complete file bytes, including history before the
+    watermark in ``attributes["wal"]``. None means absent, b"" means empty.
+    """
+
+    wal: bytes | None = None
+
+
 # ---------------------------------------------------------------------------
 # The forcefield section (docs/spec/forcefield.md)
 #
@@ -2455,8 +2465,8 @@ class RecordModel(BaseModel):
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
     -- the catalog document, the dense series and the live WAL of
-    ``docs/spec/metrics.md`` -- is carried verbatim as a :class:`NodeModel`:
-    molrec does not interpret run-local monitoring, it only never loses it.
+    ``docs/spec/metrics.md`` -- is carried verbatim as a
+    :class:`MetricsNodeModel` without replaying events.
     """
 
     model_config = ConfigDict(
@@ -2478,7 +2488,7 @@ class RecordModel(BaseModel):
     forcefield: ForceFieldModel | None = None
     status: StatusModel | None = None
     method: MethodModel | None = None
-    metrics: NodeModel | None = None
+    metrics: MetricsNodeModel | None = None
     observables: _observables.ObservablesModel | None = None
 
     @model_validator(mode="after")
