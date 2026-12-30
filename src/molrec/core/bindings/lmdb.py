@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -322,8 +323,30 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
 # ---------------------------------------------------------------------------
 
 
+_HOST = (struct.calcsize("P"), sys.byteorder)
+
+
+def _require_lmdb_host() -> None:
+    if _HOST != (8, "little"):
+        raise RuntimeError("LMDB requires a 64-bit little-endian host")
+
+
 class LmdbCollectionStorage(CollectionStorage):
-    """One ``*.mrec.lmdb`` file holding a collection."""
+    """One ``*.mrec.lmdb`` file holding a collection.
+
+    Collection and bare trajectory access require a 64-bit little-endian
+    host. On other hosts, ``open()`` and ``clear()`` raise ``RuntimeError``
+    before touching the database or its lock file.
+
+    Create an empty environment on a supported host with ``lmdb`` installed:
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from molrec.core.bindings.lmdb import LmdbCollectionStorage
+    >>> with TemporaryDirectory() as directory:
+    ...     storage = LmdbCollectionStorage(Path(directory) / "example.mrec.lmdb")
+    ...     storage.open(write=True).close()
+    """
 
     backend: ClassVar[str] = "lmdb"
 
@@ -340,6 +363,7 @@ class LmdbCollectionStorage(CollectionStorage):
 
     def open(self, *, write: bool = False) -> Any:
         """The LMDB environment, single file, one unnamed database."""
+        _require_lmdb_host()
         import lmdb
 
         if write:
@@ -356,6 +380,7 @@ class LmdbCollectionStorage(CollectionStorage):
         )
 
     def clear(self) -> None:
+        _require_lmdb_host()
         for suffix in ("", "-lock"):
             target = Path(str(self._path) + suffix)
             if target.exists():
