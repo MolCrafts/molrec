@@ -889,9 +889,76 @@ fails on opening a writer, even the unterminated suffix stays intact.
 
 `line_ends` gives cumulative byte counts through each LF, including blank
 lines. `event_lines` gives the one-based line numbers of the events.
-The record example exercises only the live log. The API does not create a
-Zarr record, densify series or reconcile a catalog watermark. For closed
-record curves, see [Metrics](spec/metrics.md#the-catalog).
+
+### Closing and reopening record metrics
+
+`MetricWal` operates on the log alone. For an existing Zarr record, open
+`ZarrRecordCodec.metrics_writer(storage)` as the only writer. Each append
+is visible in the WAL. A flush or close also writes aligned scalar values,
+optional signed 64-bit steps and wall times, then publishes them with the
+catalog. You can keep appending after a flush. The writer keeps the log,
+including tags and custom events. Custom types must be declared in
+`meta.modules`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.bindings.zarr import ZarrRecordCodec, ZarrRecordStorage
+from molrec.core.model import RecordModel
+
+with TemporaryDirectory() as directory:
+    storage = ZarrRecordStorage(Path(directory) / "run.mrec")
+    codec = ZarrRecordCodec()
+    codec.write(RecordModel(meta={}, status={"state": "running"}), storage)
+    event = dict(
+        type="scalar", key="train/loss", step=1, wall_time="2026-08-04T12:00:00Z", value=0.5
+    )
+    with codec.metrics_writer(storage) as writer:
+        writer.append(event)
+        writer.flush()
+        writer.append(event | {"step": 2, "value": 0.25, "tags": {"run": 1}})
+        stored, live = codec.read(storage, reconciled=True)
+        assert stored.metrics.attributes["wal"]["lines"] == 1
+        assert [p.value for p in live.series["train/loss"]] == [0.5, 0.25]
+    stored, closed = codec.read(storage, reconciled=True)
+    assert stored.metrics.attributes["wal"]["lines"] == 2
+    assert closed.series["train/loss"][1].tags == {"run": 1}
+    assert not closed.truncated
+```
+
+By default `read(storage)` returns the stored record. With `reconciled=True`
+it also returns a view keyed by original series names. Both directory and
+packed records support these reads. Only directories support writing.
+Reading leaves the catalog untouched. Scalars come from the dense arrays
+through the watermark and from complete newer lines beyond it. Without
+dense series the WAL supplies the curves. Dense series without a watermark
+stand on their own. Tags and custom history require the intact log.
+When a writer opens dense series without a watermark, it adopts any
+existing WAL through its last complete line, even if the file is empty.
+For each unstepped series, the writer keeps tags only for positions already
+present in the dense array. Extra WAL entries, including those for a key
+with no dense array, cannot supply tags to later appends. New points start
+after the dense points. Adoption leaves `writer.truncated` false.
+
+If a covered log is missing or shorter than its watermark, the view reports
+`truncated=True` and uses only dense points. Reopening reports the loss on
+`writer.truncated` and repairs coverage before appending. A missing log
+loses its watermark until the next append.
+The catalog extension `molrec:wal_gaps` records each repaired or adopted
+prefix's line count, the next dense position for each unstepped series,
+and whether the log was truncated. If the log ends at or inside an
+adopted prefix, repair keeps the original limits on which points can
+receive tags. When two checkpoints share a line count, the first limits
+tags from surviving lines and the second tells later appends where to
+resume. This keeps surviving tags at their original positions even when
+values and times repeat. Stepped tags from before a truncation are omitted
+because a lost event could have replaced them. Tags themselves stay in the WAL.
+
+If publication stops between directory renames, the codec reads the
+previous snapshot and its appended log from `__molrec_metrics/metrics`
+inside the record. The next writer restores it before appending. Complete corrupt lines and
+misaligned columns raise `ValueError`. See [Metrics](spec/metrics.md#the-catalog).
 
 ## A collection in LMDB
 

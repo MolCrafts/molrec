@@ -38,7 +38,7 @@ def test_required(field):
     "field,invalid",
     [
         ("type", [None, 1, ""]),
-        ("key", ["", None, 42]),
+        ("key", ["", "\ud800", None, 42]),
         ("step", PIN["invalid_steps"]),
         ("tags", [None, [], "label", {1: "x"}]),
         (

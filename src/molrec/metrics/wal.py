@@ -52,6 +52,21 @@ class WalRead:
     events: tuple[MetricEvent, ...]
     series: MetricSeries
 
+    @classmethod
+    def collect(
+        cls, lines: Iterable[bytes] | None, series: MetricSeries, source: Path | str
+    ) -> Self:
+        """Scan a file or store buffer into a fresh series, retaining physical positions."""
+        if lines is None:
+            return cls(False, (), (), (), series)
+        ends, numbers, events = [], [], []
+        for number, end, fields in _scan(lines, series, source):
+            ends.append(end)
+            if fields is not None:
+                numbers.append(number)
+                events.append(MetricEvent.model_validate(fields))
+        return cls(True, tuple(ends), tuple(numbers), tuple(events), series)
+
     @property
     def lines(self) -> int:
         return len(self.line_ends)
@@ -116,21 +131,18 @@ class MetricWal:
             raise ValueError("expected a single host filename stem")
         return cls(Path(root) / "artifacts" / f"{stem}.mlp.jsonl", None)
 
-    def read(self) -> WalRead:
-        """Ignore a torn suffix. A missing file yields an empty result with exists=False."""
-        series = MetricSeries(meta=self.meta)
+    def read(self, *, writer: bool = False) -> WalRead:
+        """Ignore a torn suffix. A missing file yields an empty result with exists=False.
+
+        Set writer=True when reopening to check ASCII collisions during replay.
+        """
+        series = MetricSeries(meta=self.meta, writer=writer)
         try:
             handle = self.path.open("rb")
         except FileNotFoundError:
-            return WalRead(False, (), (), (), series)
+            return WalRead.collect(None, series, self.path)
         with handle:
-            ends, numbers, events = [], [], []
-            for number, end, fields in _scan(handle, series, self.path):
-                ends.append(end)
-                if fields is not None:
-                    numbers.append(number)
-                    events.append(MetricEvent.model_validate(fields))
-            return WalRead(True, tuple(ends), tuple(numbers), tuple(events), series)
+            return WalRead.collect(handle, series, self.path)
 
     @contextmanager
     def writer(self) -> Iterator[WalWriter]:

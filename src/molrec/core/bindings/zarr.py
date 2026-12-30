@@ -36,20 +36,23 @@ codec set, and a conforming reader opens any chunking.
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
 import shutil
 import uuid
+import warnings
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import numpy as np
 import zarr
 from zarr.codecs import Crc32cCodec, GzipCodec, ZstdCodec
+from zarr.core.sync import sync
 
 from molrec import jsonvalue
 from molrec.binding import Binding, Codec
@@ -96,6 +99,16 @@ from molrec.core.model import (
     same_bits,
 )
 from molrec.core.storage import ForceFieldStorage, FrameStorage, RecordStorage, TrajectoryStorage
+from molrec.metrics import MetricEvent, MetricSeries
+from molrec.metrics.catalog import (
+    MetricsView,
+    check_step,
+    densify,
+    has_dense,
+    reconcile,
+    with_watermark,
+)
+from molrec.metrics.wal import MetricWal, WalRead, WalWriter
 from molrec.precision import check_precision, quantize
 from molrec.registry import REGISTRY
 from molrec.storage import Storage
@@ -1392,6 +1405,146 @@ class PackedRecordStorage(ZarrRecordStorage):
         yield  # pragma: no cover -- a generator, so the refusal is raised on entry
 
 
+# Reserved Zarr names cannot collide with extension sections. Keep the previous
+# snapshot inside the record so a crash between renames is recoverable.
+_METRICS_PENDING = "__molrec_metrics"
+_BACKUP = f"{_METRICS_PENDING}/{RECORD_METRICS}"
+_STAGE = f"next{STAGING_SUFFIX}"
+
+
+def _recover_metrics(path: Path) -> None:
+    """Restore the old directory unless the new one is already in place."""
+    backup = path.parent / _BACKUP
+    pending = backup.parent
+    if not pending.exists():
+        return
+    if pending.is_symlink() or any(
+        p.name not in (RECORD_METRICS, _STAGE) for p in pending.iterdir()
+    ):
+        raise ValueError(f"unexpected metrics staging contents at {pending}")
+    if backup.exists() and not path.exists():
+        os.replace(backup, path)
+    # A failed restore leaves the only committed copy available to readers.
+    shutil.rmtree(pending)
+
+
+def _metrics_node(root: zarr.Group, name: str = RECORD_METRICS) -> NodeModel | None:
+    if name not in root:
+        return None
+    # The live log is intentionally a plain file beside the Zarr children.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r"Object at metrics\.jsonl is not recognized.*")
+        return read_node(root[name])
+
+
+def _publish_metrics(path: Path, node: NodeModel, *, columns: bool) -> None:
+    """Stage only metrics, carrying the WAL and unknown children through verbatim."""
+    backup = path.parent / _BACKUP
+    stage = backup.parent / _STAGE
+    backup.parent.mkdir()
+    try:
+        if path.exists():
+            shutil.copytree(path, stage)
+        group = zarr.open_group(store=stage, mode="a")
+        group.attrs.put(jsonvalue.check_document(node.attributes))
+        if columns:
+            for name in ("series", "steps", "wall_time"):
+                if name in node.groups:
+                    child = group.require_group(name)
+                    arrays = node.groups[name].arrays
+                    for key in arrays:
+                        if key in child:
+                            del child[key]
+                    write_node(child, NodeModel(arrays=arrays))
+        if path.exists():
+            os.replace(path, backup)
+        os.replace(stage, path)
+    finally:
+        _recover_metrics(path)
+
+
+class RecordMetricsWriter:
+    """Exclusive directory writer opened by ZarrRecordCodec.metrics_writer."""
+
+    def __init__(self, storage: ZarrRecordStorage):
+        root = storage.root(mode="r+")
+        meta = MetaModel.model_validate(
+            dict(root[RECORD_META].attrs) if RECORD_META in root else {}
+        )
+        _recover_metrics(storage.path / RECORD_METRICS)
+        node = _metrics_node(root) or NodeModel()
+        log = MetricWal.record(storage.path, meta=meta)
+        wal = log.read(writer=True)
+        view = reconcile(node, wal, meta=meta, writer=True)
+        self.truncated = view.truncated
+        self._series = view.series
+        self._path = log.path
+        self._lines = wal.lines
+        self._size = wal.bytes if wal.exists else None
+        self._handle: BinaryIO | None = None
+        self._closed = False
+        self._dirty = True
+        adopt = wal.exists and has_dense(node) and "wal" not in node.attributes
+        if self.truncated or adopt:
+            node = with_watermark(node, self._lines, self._size, repair=self.truncated, adopt=adopt)
+            _publish_metrics(self._path.parent, node, columns=False)
+        self._node = node
+        if wal.exists and log.path.stat().st_size != wal.bytes:
+            with log.path.open("r+b") as handle:
+                handle.truncate(wal.bytes)
+
+    def append(self, data: MetricEvent | dict[str, object]) -> None:
+        """Flush one complete event to the live log."""
+        if self._closed:
+            raise ValueError("closed metrics writer")
+        event = MetricEvent.model_validate(data)
+        check_step(event)
+        if self._handle is None:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            if self._size is None and has_dense(self._node):
+                self._path.touch()
+                self._node = with_watermark(self._node, 0, 0, adopt=True)
+                _publish_metrics(self._path.parent, self._node, columns=False)
+            self._handle = self._path.open("ab")
+            self._writer = WalWriter(self._handle, self._series)
+        try:
+            self._writer.append(event)
+        except BaseException:
+            if self._handle.closed:
+                self._closed = True
+            raise
+        self._lines += 1
+        self._dirty = True
+
+    def flush(self) -> None:
+        """Publish dense columns and their exact physical WAL prefix together."""
+        if self._closed:
+            raise ValueError("closed metrics writer")
+        try:
+            if self._handle is not None:
+                self._handle.close()
+                self._handle = None
+                self._size = self._path.stat().st_size
+            if self._dirty:
+                node = densify(self._node, self._series)
+                node = with_watermark(node, self._lines, self._size)
+                _publish_metrics(self._path.parent, node, columns=True)
+                self._node = node
+                self._dirty = False
+        except BaseException:
+            # Do not retry a failed publication when the context manager exits.
+            self._closed = True
+            raise
+
+    def close(self) -> None:
+        """Flush once and release the log handle."""
+        if not self._closed:
+            try:
+                self.flush()
+            finally:
+                self._closed = True
+
+
 class ZarrRecordCodec(Codec):
     """The official record translation.
 
@@ -1441,9 +1594,30 @@ class ZarrRecordCodec(Codec):
         if model.forcefield is not None:
             self._forcefields.write_into(root.create_group(FORCEFIELD_GROUP), model.forcefield)
 
-    def read(self, storage: ZarrRecordStorage) -> RecordModel:
+    @contextmanager
+    def metrics_writer(self, storage: ZarrRecordStorage) -> Iterator[RecordMetricsWriter]:
+        """Reopen directory metrics for exclusive append. Close publishes dense columns."""
+        writer = RecordMetricsWriter(storage)
+        try:
+            yield writer
+        finally:
+            writer.close()
+
+    def read(
+        self, storage: ZarrRecordStorage, *, reconciled: bool = False
+    ) -> RecordModel | tuple[RecordModel, MetricsView]:
+        """With reconciled=True return (stored record, merged metrics) without writing."""
         root = storage.root(mode="r")
         meta = dict(root[RECORD_META].attrs) if RECORD_META in root else {}
+        metrics = RECORD_METRICS
+        if metrics not in root and not sync((root.store_path / _BACKUP).is_empty()):
+            metrics = _BACKUP
+        # A WAL-only metrics directory has no Zarr metadata yet.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message=rf"Object at (metrics|{_METRICS_PENDING}) is not recognized.*"
+            )
+            members = root.members()
         record = RecordModel(
             meta=MetaModel.model_validate(meta),
             frame=self._section(root, RECORD_FRAME),
@@ -1463,14 +1637,23 @@ class ZarrRecordCodec(Codec):
             observables=self._observables().read_from(root[RECORD_OBSERVABLES])
             if RECORD_OBSERVABLES in root
             else None,
-            metrics=read_node(root[RECORD_METRICS]) if RECORD_METRICS in root else None,
+            metrics=_metrics_node(root, metrics),
             **{
                 name: read_node(member)
-                for name, member in root.members()
+                for name, member in members
                 if isinstance(member, zarr.Group) and name not in RECORD_SECTIONS
             },
         )
         require_stated_units(record, record.meta.units)
+        if reconciled:
+            path = root.store_path / metrics / "metrics.jsonl"
+            buffer = sync(path.get())
+            wal = WalRead.collect(
+                io.BytesIO(buffer.to_bytes()) if buffer is not None else None,
+                MetricSeries(meta=record.meta),
+                str(path),
+            )
+            return record, reconcile(record.metrics, wal, meta=record.meta)
         return record
 
     @staticmethod

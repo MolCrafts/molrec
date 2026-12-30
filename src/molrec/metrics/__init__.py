@@ -18,7 +18,6 @@ from pydantic import (
 
 from molrec import jsonvalue
 from molrec.core.model import MetaModel, Timestamp, _ascii_folded
-from molrec.safe_name import safe_name
 
 __all__ = ["MetricEvent", "MetricSeries"]
 
@@ -63,7 +62,7 @@ class MetricEvent(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, allow_inf_nan=False, extra="forbid")
 
     type: str = Field(min_length=1)
-    key: str
+    key: str = Field(min_length=1)
     step: int | None = None
     wall_time: Timestamp
     value: object
@@ -117,12 +116,6 @@ class MetricEvent(BaseModel):
 
         return encode(self.model_dump(**kwargs))
 
-    @field_validator("key")
-    @classmethod
-    def _key(cls, key: str) -> str:
-        safe_name(key)
-        return key
-
     @field_validator("step")
     @classmethod
     def _step(cls, value):
@@ -166,6 +159,7 @@ class MetricSeries(Mapping[str, tuple[MetricEvent, ...]]):
     def __init__(self, *, meta: MetaModel | None = None, writer: bool = False):
         self._modules = None if meta is None else frozenset(meta.modules or {})
         self._spellings: dict[str, str] | None = {} if writer else None
+        self._declarations: dict[str, tuple[str, bool]] = {}
         self._points: dict[str, list[MetricEvent] | dict[int, MetricEvent]] = {}
 
     def add(self, data: MetricEvent | dict[str, object]) -> None:
@@ -174,29 +168,31 @@ class MetricSeries(Mapping[str, tuple[MetricEvent, ...]]):
             # Revalidate mutable JSON fields and restore typed nonfinite strings.
             data = data.model_dump(exclude_unset=True)
         event = MetricEvent.model_validate(data)
-        if self._modules is not None and event.type != "scalar" and event.type not in self._modules:
-            raise ValueError(f"undeclared metric module {event.type!r}")
-
-        key = event.key
-        points = self._points.get(key)
-        if points is None:
-            if self._spellings is not None:
-                previous = self._spellings.setdefault(_ascii_folded(key), key)
-                if previous != key:
-                    raise ValueError(f"metric keys {previous!r} and {key!r} collide")
-            points = self._points[key] = [] if event.step is None else {}
-        else:
-            first = points[0] if isinstance(points, list) else next(iter(points.values()))
-            if first.type != event.type:
-                raise ValueError(f"inconsistent metric type for {key!r}")
-
+        self._declare(event.key, event.type, event.step is not None)
+        points = self._points[event.key]
         if isinstance(points, list) and event.step is None:
             points.append(event)
         elif isinstance(points, dict) and event.step is not None:
             # Reassignment preserves the step's first insertion position.
             points[event.step] = event
-        else:
-            raise ValueError(f"mixed step presence for {key!r}")
+
+    def _declare(self, key: str, kind: str, stepped: bool, *, reserve_only: bool = False) -> None:
+        """Check a series even when its dense column is empty or its points are covered."""
+        if self._modules is not None and kind != "scalar" and kind not in self._modules:
+            raise ValueError(f"undeclared metric module {kind!r}")
+        if key in self._declarations:
+            previous_kind, previous_steps = self._declarations[key]
+            if previous_kind != kind:
+                raise ValueError(f"inconsistent metric type for {key!r}")
+            if previous_steps != stepped:
+                raise ValueError(f"mixed step presence for {key!r}")
+        elif self._spellings is not None:
+            previous = self._spellings.setdefault(_ascii_folded(key), key)
+            if previous != key:
+                raise ValueError(f"metric keys {previous!r} and {key!r} collide")
+        self._declarations[key] = kind, stepped
+        if not reserve_only and key not in self._points:
+            self._points[key] = {} if stepped else []
 
     def __getitem__(self, key: str) -> tuple[MetricEvent, ...]:
         points = self._points[key]

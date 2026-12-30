@@ -610,3 +610,87 @@ class TestColumnUnit:
         record = RecordModel(meta=MetaModel(), frame=FrameModel(blocks={"atoms": _atoms(0.0)}))
         with pytest.raises(ValueError, match="length"):
             ZarrRecordCodec().write(record, ZarrRecordStorage(tmp_path / "bare.mrec"))
+
+
+# The deliberately opaque vendor file isn't a Zarr node.
+@pytest.mark.filterwarnings(r"ignore:Object at extra\.bin is not recognized.*")
+@pytest.mark.parametrize("closed", [False, True])
+def test_reconciled_directory_and_packed_metrics(tmp_path, closed):
+    from scripts.pin_metrics_events import GOLDEN
+
+    from molrec.core.bindings.zarr import PackedRecordStorage, pack
+
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec = ZarrRecordCodec()
+    codec.write(TestPublishing._record(1.0), storage)
+    raw = GOLDEN.read_bytes()
+    path = storage.path / "metrics/metrics.jsonl"
+    path.parent.mkdir()
+    path.write_bytes(raw)
+    if closed:
+        vendor = storage.root().require_group("metrics").create_group("vendor")
+        vendor.attrs["x"] = 42
+        (path.parent / "vendor/extra.bin").write_bytes(b"extra")
+        with codec.metrics_writer(storage):
+            pass
+        assert path.read_bytes() == raw
+        assert (path.parent / "vendor/extra.bin").read_bytes() == b"extra"
+        assert storage.root()["metrics/vendor"].attrs["x"] == 42
+        assert storage.root()["metrics/series/train%2Floss"][:].tolist() == [0.5, 0.25]
+    archive = tmp_path / "run.mrec.zip"
+    pack(storage.path, archive)
+    packed = PackedRecordStorage(archive)
+    for source in (storage, packed):
+        default = codec.read(source)
+        assert isinstance(default, RecordModel)
+        assert (default.metrics is not None) == closed
+        stored, view = codec.read(source, reconciled=True)
+        assert stored == default
+        assert stored.trajectory is not None
+        assert [p.value for p in view.series["train/loss"]] == [0.5, 0.25]
+        assert not view.truncated
+    before = archive.read_bytes()
+    with pytest.raises(ValueError, match="read-only"), codec.metrics_writer(packed):
+        pytest.fail("opened packed writer")
+    assert archive.read_bytes() == before
+
+
+@pytest.mark.parametrize("failure", ["arrays", "rename"])
+def test_metrics_failure_preserves_record_bytes(tmp_path, monkeypatch, failure):
+    import os
+
+    from scripts.pin_metrics_events import GOLDEN
+
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec = ZarrRecordCodec()
+    codec.write(TestPublishing._record(1.0), storage)
+    metrics = storage.path / "metrics"
+    metrics.mkdir()
+    (metrics / "metrics.jsonl").write_bytes(GOLDEN.read_bytes())
+    with codec.metrics_writer(storage):
+        pass
+
+    def contents():
+        return {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    replace = os.replace
+
+    def failing_replace(src, dst):
+        if Path(dst) == metrics and Path(src).suffix == ".partial":
+            raise OSError("rename failed")
+        replace(src, dst)
+
+    def failing_array(*args, **kwargs):
+        raise OSError("arrays failed")
+
+    with pytest.raises(OSError, match=failure), codec.metrics_writer(storage) as writer:
+        writer.append(dict(type="scalar", key="new", value=5, wall_time="2026-08-04T00:00:01Z"))
+        before = contents()
+        if failure == "arrays":
+            monkeypatch.setattr("molrec.core.bindings.zarr.create_fixed", failing_array)
+        else:
+            monkeypatch.setattr(os, "replace", failing_replace)
+            writer.flush()
+    assert contents() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["run.mrec"]
+    assert codec.read(storage, reconciled=True)[1].series["new"][0].value == 5
