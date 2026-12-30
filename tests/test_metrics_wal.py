@@ -149,13 +149,12 @@ def test_merge_and_replay(tmp_path):
     assert len(wal.read().series["time"]) == 2
 
 
-@pytest.mark.parametrize("change", [b'"t":"custom"', b'"t":"scalar"'])
-def test_inconsistent_history(tmp_path, change):
+@pytest.mark.parametrize(
+    "line", [GOLDEN[:78].replace(b'"scalar"', b'"custom"'), GOLDEN[:78].replace(b'"s":1,', b"")]
+)
+def test_inconsistent_history(tmp_path, line):
     wal = MetricWal.host(tmp_path)
     wal.path.parent.mkdir()
-    line = GOLDEN[:78].replace(b'"t":"scalar"', change)
-    if change == b'"t":"scalar"':
-        line = line.replace(b'"s":1,', b"")
     wal.path.write_bytes(GOLDEN + line)
     with pytest.raises(ValueError, match="line 4"):
         wal.read()
@@ -213,7 +212,7 @@ def test_exact_custom_bytes(tmp_path, depth):
 
 
 @pytest.fixture(params=["record", "host"])
-def nested_wal(tmp_path, request):
+def wal(tmp_path, request):
     if request.param == "record":
         return MetricWal.record(tmp_path, meta=MetaModel(modules={"custom": {}}))
     return MetricWal.host(tmp_path)
@@ -221,8 +220,7 @@ def nested_wal(tmp_path, request):
 
 @pytest.mark.parametrize("field", ["value", "tags"])
 @pytest.mark.parametrize("depth", [769, 900, 994, 1500])
-def test_nested_append(nested_wal, field, depth):
-    wal = nested_wal
+def test_nested_append(wal, field, depth):
     payload = 0
     for _ in range(depth):
         payload = {"x": payload}
@@ -250,8 +248,7 @@ def test_nested_append(nested_wal, field, depth):
         assert restored == 0
 
 
-def test_decoder_failure_before_append(nested_wal):
-    wal = nested_wal
+def test_decoder_failure_before_append(wal):
     with wal.writer() as writer:
         writer.append(ONE)
         with patch("json.loads", side_effect=RecursionError), pytest.raises(ValueError):
@@ -261,8 +258,7 @@ def test_decoder_failure_before_append(nested_wal):
     assert wal.path.read_bytes() == GOLDEN[:78] + PIN["append"].encode()
 
 
-def test_excessive_nesting_in_history(nested_wal):
-    wal = nested_wal
+def test_excessive_nesting_in_history(wal):
     wal.path.parent.mkdir()
     line = GOLDEN[:78].replace(b'"scalar"', b'"custom"').replace(b"train/loss", b"other")
     raw = GOLDEN + line.replace(b"0.5", b"[" * 1500 + b"0" + b"]" * 1500) + b"torn"
