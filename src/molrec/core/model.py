@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
 from pydantic import (
@@ -31,6 +32,7 @@ from pydantic import (
     NonNegativeInt,
     PrivateAttr,
     StrictInt,
+    TypeAdapter,
     ValidationInfo,
     WithJsonSchema,
     model_serializer,
@@ -49,17 +51,21 @@ class DocumentModel(BaseModel):
     ``extra="allow"`` is the preserve-the-unknown invariant: a key a reader
     does not recognise is kept, verbatim. Serialized, a document holds the
     keys that were stated -- a named key left at ``None`` is absent, never
-    written as ``null`` -- and every unknown key as it was, a ``null``-valued
+    written as ``null`` -- and every producer key as it was, a ``null``-valued
     one included. That is what lets a reader hand back exactly the document
     it read.
     """
 
     model_config = ConfigDict(frozen=True, from_attributes=True, extra="allow")
 
+    _producer_keys: ClassVar[tuple[str, ...]] = ()
+
     @model_serializer(mode="wrap")
     def _named_nulls_are_absent(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
         for name in type(self).model_fields:
+            if name in self._producer_keys and name in self.model_fields_set:
+                continue
             if getattr(self, name) is None:
                 data.pop(name, None)
         return data
@@ -1819,16 +1825,46 @@ class EngineModel(DocumentModel):
 
 
 class MethodModel(DocumentModel):
-    """The scientific / training context document (``docs/spec/method.md``).
-    ``type``, ``description`` and ``engine.name`` are required whenever the
-    section exists; a ``workflow`` names its stages in ``order`` and gives
-    each one its own method document in ``stages``."""
+    """Scientific or training context (see ``docs/spec/method.md``).
+
+    Every method requires ``type``, ``description`` and ``engine.name``. A workflow
+    lists each stage id exactly once in ``order`` and maps ids to method documents
+    in ``stages``. For every other type, both keys belong to the producer.
+    They can hold any JSON value, including null, or be absent. Omitted keys
+    read as ``None`` on the model and stay absent from the stored document.
+
+    >>> from molrec.core.model import MethodModel, document
+    >>> method = MethodModel(type="ml", description="score", engine={"name": "ml"},
+    ...                      order=None, stages=[True, 1.25])
+    >>> document(method)["order"] is None
+    True
+    >>> document(method)["stages"]
+    [True, 1.25]
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "$dynamicAnchor": "method",
+            "if": {"properties": {"type": {"const": WORKFLOW_METHOD}}},
+            "then": {
+                "required": ["order", "stages"],
+                "properties": {
+                    "order": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+                    "stages": {
+                        "type": "object",
+                        "additionalProperties": {"$dynamicRef": "#method"},
+                    },
+                },
+            },
+        }
+    )
 
     type: str
     description: str
     engine: EngineModel
-    order: list[str] | None = None
-    stages: dict[str, MethodModel] | None = None
+    order: Any = None
+    stages: Any = None
+    _producer_keys = ("order", "stages")
 
     @model_validator(mode="after")
     def _a_workflow_orders_its_stages(self) -> MethodModel:
@@ -1839,15 +1875,24 @@ class MethodModel(DocumentModel):
             return self
         if self.order is None or self.stages is None:
             raise ValueError("a workflow method carries both order and stages")
-        repeated = sorted({name for name in self.order if self.order.count(name) > 1})
+        order = _WORKFLOW_ORDER.validate_python(self.order, strict=True)
+        stages = _WORKFLOW_STAGES.validate_python(self.stages, strict=True)
+        counts = Counter(order)
+        repeated = sorted(name for name, count in counts.items() if count > 1)
         if repeated:
             raise ValueError(f"workflow order names stages {repeated} twice")
-        unmatched = sorted(set(self.order) ^ set(self.stages))
+        unmatched = sorted(counts.keys() ^ stages.keys())
         if unmatched:
             raise ValueError(
                 f"workflow order and stages disagree on {unmatched}; order names every stage once"
             )
+        object.__setattr__(self, "order", order)
+        object.__setattr__(self, "stages", stages)
         return self
+
+
+_WORKFLOW_ORDER = TypeAdapter(list[str])
+_WORKFLOW_STAGES = TypeAdapter(dict[str, MethodModel])
 
 
 class ArrayModel(BaseModel):
