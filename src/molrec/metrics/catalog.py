@@ -80,13 +80,16 @@ def _covered_tags(node: NodeModel, wal: WalRead, covered: int):
         if line > covered:
             break
         while gap and line > gap.lines:
-            positions.update(gap.offsets)
+            positions = defaultdict(int, gap.offsets)
             gap = next(pending, None)
         if event.type != "scalar":
             continue
         index = event.step
         if index is None:
             index = positions[event.key]
+            # Only prefix events with a dense position at this boundary own tags.
+            if gap and index >= gap.offsets.get(event.key, 0):
+                continue
             positions[event.key] += 1
         elif line <= lost_through:
             # A lost replacement may have superseded even an identical point.

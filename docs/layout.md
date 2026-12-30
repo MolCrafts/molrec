@@ -936,8 +936,10 @@ dense series the WAL supplies the curves. Dense series without a watermark
 stand on their own. Tags and custom history require the intact log.
 When a writer opens dense series without a watermark, it adopts any
 existing WAL through its last complete line, even if the file is empty.
-The writer keeps existing tags and starts new unstepped points after the
-dense points. Adoption leaves `writer.truncated` false.
+For each unstepped series, the writer keeps tags only for positions already
+present in the dense array. Extra WAL entries, including those for a key
+with no dense array, cannot supply tags to later appends. New points start
+after the dense points. Adoption leaves `writer.truncated` false.
 
 If a covered log is missing or shorter than its watermark, the view reports
 `truncated=True` and uses only dense points. Reopening reports the loss on

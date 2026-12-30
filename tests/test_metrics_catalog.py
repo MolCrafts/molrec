@@ -8,6 +8,7 @@ from scripts.pin_metrics_events import GOLDEN
 
 from molrec.core.bindings.zarr import ZarrRecordCodec, ZarrRecordStorage
 from molrec.core.model import MetaModel, RecordModel
+from molrec.metrics.wal import MetricWal
 
 
 @pytest.fixture
@@ -218,6 +219,38 @@ def test_adopt_wal_preserves_tag_positions(record, existing):
         with codec.metrics_writer(store) as writer:
             assert not writer.truncated
         assert path.read_bytes() == appended
+
+
+@pytest.mark.parametrize("tags", [{"new": 1}, None], ids=["tagged", "untagged"])
+def test_adoption_ignores_tags_beyond_dense_counts(record, tags):
+    codec, store, path = record
+    with codec.metrics_writer(store) as writer:
+        writer.append(dict(POINT, tags={"first": 1}))
+    del store.root()["metrics"].attrs["wal"]
+    with MetricWal.record(store.path, meta=codec.read(store).meta).writer() as log:
+        for key in ("loss", "b"):
+            log.append(dict(POINT, key=key, tags={"old": 1}))
+    prefix = path.read_bytes()
+
+    with codec.metrics_writer(store) as writer:
+        for key in ("loss", "b"):
+            point = dict(POINT, key=key, value=2)
+            if tags is not None:
+                point["tags"] = tags
+            writer.append(point)
+        appended = path.read_bytes()
+        assert appended.startswith(prefix)
+        _, live = codec.read(store, reconciled=True)
+        writer.flush()
+        _, flushed = codec.read(store, reconciled=True)
+    _, closed = codec.read(store, reconciled=True)
+    with codec.metrics_writer(store):
+        _, reopened = codec.read(store, reconciled=True)
+    _, reread = codec.read(store, reconciled=True)
+    for view in (live, flushed, closed, reopened, reread):
+        assert [(p.value, p.tags) for p in view.series["b"]] == [(2, tags)]
+        assert [(p.value, p.tags) for p in view.series["loss"]] == [(1, {"first": 1}), (2, tags)]
+    assert path.read_bytes() == appended
 
 
 def test_dense_without_watermark_ignores_existing_scalars_on_resume(record):
