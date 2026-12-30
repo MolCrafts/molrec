@@ -125,6 +125,9 @@ def encode_frame(
 ) -> bytes:
     """One frame as ``magic | u32 header length | JSON header | pad | buffers``.
 
+    Boolean data and validity masks are written as 0 or 1, even when NumPy
+    stores true with a different nonzero byte. Input arrays are unchanged.
+
     Args:
         blocks: The blocks this value carries.
         meta: The meta document: already in its typed JSON forms (a
@@ -143,6 +146,10 @@ def encode_frame(
     header_blocks: dict[str, Any] = {}
     buffers: list[bytes] = []
     offset = 0
+
+    def bool_bytes(array: np.ndarray) -> bytes:
+        # A contiguous bool array can still contain noncanonical true bytes.
+        return array.astype(np.uint8).tobytes()
 
     def land(raw: bytes) -> int:
         """Append one buffer, padded to the next multiple of 8; its offset."""
@@ -171,9 +178,11 @@ def encode_frame(
                     else values,
                     dtype=np.dtype(NUMPY_DTYPE[column.dtype]).newbyteorder("<"),
                 )
-                entry["offset"] = land(array.tobytes())
+                entry["offset"] = land(
+                    bool_bytes(array) if column.dtype == "bool" else array.tobytes()
+                )
             if column.validity is not None:
-                entry["validity"] = land(np.ascontiguousarray(column.validity, "bool").tobytes())
+                entry["validity"] = land(bool_bytes(np.asarray(column.validity, dtype=bool)))
             if column.precision is not None:
                 entry["precision"] = column.precision
             if column.unit is not None:

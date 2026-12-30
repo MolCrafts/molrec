@@ -60,7 +60,29 @@ else:
     import numpy as np
     import pytest
 
-    from molrec.core.bindings.lmdb import decode_frame
+    from molrec.core.bindings.lmdb import decode_frame, encode_frame
+    from molrec.core.model import BlockModel, ColumnModel
+
+    def test_encode_canonical_bool_bytes():
+        data = np.frombuffer(bytes([128, 0, 255]), dtype=bool)
+        mask = np.frombuffer(bytes([0, 255, 128]), dtype=bool)
+        flag = ColumnModel(dtype="bool", shape=(3,), values=data, validity=mask)
+        block = BlockModel(count=3, columns={"flag": flag})
+        frame = encode_frame({"atoms": block}, {})
+
+        end = 8 + struct.unpack_from("<I", frame, 4)[0]
+        entry = json.loads(frame[8:end])["blocks"]["atoms"]["columns"]["flag"]
+        payload = frame[end + (-end) % 8 :]
+        for field, expected in (("offset", [1, 0, 1]), ("validity", [0, 1, 1])):
+            start = entry[field]
+            assert start % 8 == 0
+            assert payload[start : start + 3] == bytes(expected)
+
+        result = decode_frame(frame).blocks["atoms"].columns["flag"]
+        assert result.values.tolist() == [True, False, True]
+        assert result.validity.tolist() == [False, True, True]
+        assert data.tobytes() == bytes([128, 0, 255])
+        assert mask.tobytes() == bytes([0, 255, 128])
 
     @pytest.mark.parametrize(
         "column,payload,expected",
