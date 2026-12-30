@@ -90,7 +90,7 @@ with its kind, its attribute keys and its children.
 <!-- BEGIN generated:overview -->
 ```text
 tour.mrec/          the root group; its attributes: {}
- \-- meta/          document         attributes: creator, created_at, units
+ \-- meta/          document         attributes: creator, created_at, modules, units
  \-- system/        frame-shaped     attributes: smiles, total_charge, _meta_types
  |                                   children:   atoms/, bonds/, angles/, dihedrals/
  \-- frame/         frame-shaped     attributes: smiles, total_charge, units,
@@ -719,9 +719,9 @@ value per sample), and `time_dependent: true` says the leading axis of `msd`
 is the trajectory's frames.
 
 **Metrics** are run-local curves (training loss, validation error), kept
-apart from scientific results. This run record is the
-`fixtures/run-minimal` golden: `meta`, `status` and `method` documents, and
-a `metrics/` group holding both forms of the same three events.
+apart from scientific results. This example extends the `fixtures/run-minimal`
+golden with a custom `training` method declared in `meta.modules.training`.
+The `metrics/` group holds both forms of the same three events.
 
 <!-- BEGIN generated:metrics -->
 ```text
@@ -729,6 +729,7 @@ fit.mrec/
  \-- meta/
  |    +-- creator: {"name": "molrec-fixtures", "version": "0.0.0"}
  |    +-- created_at: "2026-08-04T00:00:00+00:00"
+ |    +-- modules: {"training": {}}
  \-- method/
  |    +-- type: "training"
  |    +-- description: "fit a potential to the H2O2 conformers"

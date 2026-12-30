@@ -471,7 +471,7 @@ def _node_array(dtype: str, values: list[Any]) -> ArrayNodeModel:
 
 def run_record() -> RecordModel:
     return RecordModel(
-        meta=MetaModel.model_validate(_fixture("meta.json")),
+        meta=MetaModel.model_validate(_fixture("meta.json") | {"modules": {"training": {}}}),
         status=StatusModel.model_validate(_fixture("status.json")),
         method=MethodModel(
             type="training",
