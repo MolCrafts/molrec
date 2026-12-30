@@ -149,6 +149,16 @@ class TestLmdbCollectionCodec:
         with pytest.raises(ValueError, match=message):
             codec.read(storage)
 
+    @pytest.mark.parametrize("name", _INDEX_PIN)
+    @pytest.mark.parametrize("defect", ["null-declaration", "string-dtype"])
+    def test_empty_index_declarations(self, tmp_path, name, defect):
+        storage = LmdbCollectionStorage(tmp_path / "empty.mrec.lmdb")
+        codec = LmdbCollectionCodec()
+        codec.write(CollectionModel(meta=CollectionMetaModel(), records=[]), storage)
+        _break_index(storage, name=name, defect=defect)
+        with pytest.raises(ValueError, match=name):
+            codec.read(storage)
+
     @pytest.mark.parametrize("field", ["n_records", "n_frames"])
     def test_index_counts_must_match_meta_exactly(self, tmp_path, field):
         storage = LmdbCollectionStorage(tmp_path / "counts.mrec.lmdb")
@@ -211,6 +221,11 @@ class TestLmdbCollectionCodec:
 
 
 class TestFrameBytes:
+    def test_records_block_is_not_necessarily_an_index(self):
+        block = BlockModel(count=1, columns={"n_atoms": _column("string", ["many"])})
+        frame = decode_frame(encode_frame({"records": block}, {}))
+        assert frame.blocks["records"].columns["n_atoms"].values.tolist() == ["many"]
+
     def test_structural_dimensions_are_integers(self):
         block = BlockModel(count=1).model_copy(update={"structural_shape": (True,)})
         with pytest.raises(ValueError, match="atoms.*structural_shape"):

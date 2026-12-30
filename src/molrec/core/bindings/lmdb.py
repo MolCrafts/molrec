@@ -249,11 +249,15 @@ def _dimensions(value: object, field: str) -> tuple[int, ...]:
     return tuple(_nonnegative_integer(n, field) for n in value)
 
 
-def decode_frame(value: bytes | memoryview) -> FrameBytes:
+def decode_frame(value: bytes | memoryview, *, collection_index: bool = False) -> FrameBytes:
     """Decode one frame-bytes value; numeric columns are views where aligned.
 
+    Set ``collection_index=True`` only for the LMDB index value to check
+    binding dtypes before reading column buffers or inline values.
+
     Raises:
-        ValueError: Unknown magic, missing or unknown dtype, invalid block
+        ValueError: Unknown magic, non-object column declaration,
+            missing, unexpected or unknown dtype, invalid block
             count, shape or buffer. Counts and dimensions must be nonnegative
             JSON integers. Numeric and validity offsets must be nonnegative
             integers divisible by eight, measured from the payload start.
@@ -284,7 +288,15 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
             grid = _dimensions(grid, f"{name}: structural_shape")
         columns: dict[str, ColumnModel] = {}
         for column_name, spec in entry["columns"].items():
+            if not isinstance(spec, dict):
+                raise ValueError(f"{name}/{column_name}: column declaration must be an object")
             dtype = spec.get("dtype")
+            if collection_index and name == INDEX_BLOCK and column_name in _INDEX_DTYPES:
+                expected = _INDEX_DTYPES[column_name]
+                if dtype != expected:
+                    raise ValueError(
+                        f"{name}/{column_name}: expected dtype {expected}, got {dtype!r}"
+                    )
             if dtype not in DTYPES:
                 raise ValueError(f"{name}/{column_name}: dtype {dtype!r} is outside the closed set")
             shape = _dimensions(spec.get("shape"), f"{name}/{column_name}: shape")
@@ -512,6 +524,9 @@ class LmdbCollectionCodec(Codec):
         ``first_frame``, ``n_frames``, ``n_atoms`` (all u64) and ``has_trajectory``
         (bool). The flag distinguishes a zero-frame trajectory from no
         trajectory. Even an empty collection needs all four columns.
+        Each declaration must be a JSON object. A non-object declaration
+        or wrong dtype raises ``ValueError`` naming the column before its
+        values are read.
 
         Raises:
             ValueError: A required column is absent, nullable or has the wrong
@@ -540,7 +555,7 @@ class LmdbCollectionCodec(Codec):
                         f"{storage.path}: layout {meta.get('layout')!r}, expected {LAYOUT!r}"
                     )
                 schema = SequenceSchemaModel.model_validate(meta["sequence_schema"])
-                index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+                index = decode_frame(txn.get(INDEX_KEY), collection_index=True).blocks[INDEX_BLOCK]
                 n_records = _nonnegative_integer(meta.get("n_records"), "meta n_records")
                 total = _nonnegative_integer(meta.get("n_frames"), "meta n_frames")
                 if index.count != n_records:
@@ -549,11 +564,7 @@ class LmdbCollectionCodec(Codec):
                     column = index.columns.get(name)
                     if column is None:
                         raise ValueError(f"index is missing {name}")
-                    if (
-                        column.dtype != dtype
-                        or column.shape != (n_records,)
-                        or column.validity is not None
-                    ):
+                    if column.shape != (n_records,) or column.validity is not None:
                         raise ValueError(f"index {name} requires one non-null {dtype} per record")
 
                 # Python integers keep the prefix sum exact across the full u64 range.

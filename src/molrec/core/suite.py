@@ -2498,13 +2498,17 @@ def _break_index(
     """Corrupt one declaration or value in the stored records index."""
     from molrec.core.bindings.lmdb import INDEX_BLOCK, INDEX_KEY, decode_frame, encode_frame
 
-    if defect in ("count", "shape", "missing-dtype"):
+    if defect in ("count", "shape", "missing-dtype", "null-declaration", "string-dtype"):
         with _edit_frame_header(storage, INDEX_KEY) as blocks:
             records = blocks[INDEX_BLOCK]
             if defect == "count":
                 records["count"] = bad
             elif defect == "shape":
                 records["columns"][name]["shape"] = [bad]
+            elif defect == "null-declaration":
+                records["columns"][name] = None
+            elif defect == "string-dtype":
+                records["columns"][name]["dtype"] = "string"
             else:
                 del records["columns"][name]["dtype"]
         return
@@ -2989,6 +2993,8 @@ class CollectionSuite(Suite):
         for name, defect, reason in (
             *index_defects,
             ("n_atoms", "missing-dtype", "a column without a dtype"),
+            ("n_atoms", "null-declaration", "a null column declaration"),
+            ("n_atoms", "string-dtype", "a string dtype without values"),
             ("n_frames", "shape", "a fractional column dimension"),
             ("records", "count", "a fractional block count"),
             ("has_trajectory", "false", "frames for a record without a trajectory"),
