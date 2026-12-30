@@ -29,7 +29,7 @@
   },
   "$dynamicAnchor": "method",
   "additionalProperties": true,
-  "description": "Scientific or training context (see ``docs/spec/method.md``).\n\nEvery method requires ``type``, ``description`` and ``engine.name``. A workflow\nlists each stage id exactly once in ``order`` and maps ids to method documents\nin ``stages``. For every other type, both keys belong to the producer.\nThey can hold any JSON value, including null, or be absent.\n\n>>> from molrec.core.model import MethodModel, document\n>>> method = MethodModel(type=\"ml\", description=\"score\", engine={\"name\": \"ml\"},\n...                      order=None, stages=[True, 1.25])\n>>> document(method)[\"order\"] is None\nTrue\n>>> document(method)[\"stages\"]\n[True, 1.25]",
+  "description": "Scientific or training context (see ``docs/spec/method.md``).\n\nEvery method requires ``type``, ``description`` and ``engine.name``. A workflow\nlists each stage id exactly once in ``order`` and maps ids to method documents\nin ``stages``. For every other type, both keys belong to the producer.\nThey can hold any JSON value, including null, or be absent. Omitted keys\nread as ``None`` on the model and stay absent from the stored document.\n\n>>> from molrec.core.model import MethodModel, document\n>>> method = MethodModel(type=\"ml\", description=\"score\", engine={\"name\": \"ml\"},\n...                      order=None, stages=[True, 1.25])\n>>> document(method)[\"order\"] is None\nTrue\n>>> document(method)[\"stages\"]\n[True, 1.25]",
   "if": {
     "properties": {
       "type": {
@@ -44,6 +44,14 @@
     },
     "engine": {
       "$ref": "#/$defs/EngineModel"
+    },
+    "order": {
+      "default": null,
+      "title": "Order"
+    },
+    "stages": {
+      "default": null,
+      "title": "Stages"
     },
     "type": {
       "title": "Type",

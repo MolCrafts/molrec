@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -31,9 +32,10 @@ NESTED = WORKFLOW | {
     "order": ["z", "a"],
     "stages": {"a": BASE, "z": BASE | {"type": "ml", "order": None, "stages": 0.125}},
 }
+METHODS = [BASE | keys for keys in PRODUCER_KEYS] + [NESTED]
 
 
-@pytest.mark.parametrize("source", [BASE | keys for keys in PRODUCER_KEYS] + [NESTED])
+@pytest.mark.parametrize("source", METHODS)
 def test_method_round_trip(source: dict, tmp_path: Path) -> None:
     # Sorted JSON distinguishes booleans, integers and floats even when Python equates them.
     expected = json.dumps(source, sort_keys=True, allow_nan=False)
@@ -56,10 +58,26 @@ def test_method_round_trip(source: dict, tmp_path: Path) -> None:
         assert json.dumps(actual, sort_keys=True, allow_nan=False) == expected
 
 
+@pytest.mark.parametrize("source", METHODS)
+def test_method_native_attributes(source: dict) -> None:
+    native = SimpleNamespace(**source)
+    if native.type == "workflow":
+        native.stages = {key: SimpleNamespace(**stage) for key, stage in native.stages.items()}
+    assert diff(MethodModel.model_validate(source), native) == ()
+    method = MethodModel.model_validate(native, from_attributes=True)
+    assert document(method) == source
+    if "order" not in source:
+        assert method.order is None
+    if "stages" not in source:
+        assert method.stages is None
+
+
 @pytest.mark.parametrize("key", ["order", "stages"])
 def test_diff_distinguishes_null_from_absent(key: str) -> None:
     absent = MethodModel.model_validate(BASE)
     present = MethodModel.model_validate(BASE | {key: None})
+    assert diff(present, SimpleNamespace(**BASE)) == diff(present, absent)
+    assert diff(absent, SimpleNamespace(**BASE, **{key: None})) == diff(absent, present)
     assert [(v.kind, v.path) for v in diff(present, absent)] == [("missing_key", f"/{key}")]
     assert [(v.kind, v.path) for v in diff(absent, present)] == [("unexpected_key", f"/{key}")]
 
