@@ -218,12 +218,17 @@ def encode_frame(
     return head + b"".join(buffers)
 
 
+def _nonnegative_integer(value: object, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{field} must be a nonnegative integer")
+    return value
+
+
 def _buffer(
     view: memoryview, payload: int, at: object, dtype: str, shape: tuple[int, ...]
 ) -> np.ndarray:
     """One column buffer at ``at`` bytes into the payload, viewed in place."""
-    if type(at) is not int or at < 0:
-        raise ValueError("buffer offset must be a nonnegative integer")
+    at = _nonnegative_integer(at, "buffer offset")
     if at % ALIGN:
         raise ValueError(f"offset {at} is not a multiple of 8")
     numpy_dtype = np.dtype(NUMPY_DTYPE[dtype]).newbyteorder("<")
@@ -238,12 +243,19 @@ def _buffer(
     )
 
 
+def _dimensions(value: object, field: str) -> tuple[int, ...]:
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be an array")
+    return tuple(_nonnegative_integer(n, field) for n in value)
+
+
 def decode_frame(value: bytes | memoryview) -> FrameBytes:
     """Decode one frame-bytes value; numeric columns are views where aligned.
 
     Raises:
-        ValueError: unknown magic, a dtype outside the closed set, or an
-            invalid buffer. Numeric and validity offsets must be nonnegative
+        ValueError: Unknown magic, missing or unknown dtype, invalid block
+            count, shape or buffer. Counts and dimensions must be nonnegative
+            JSON integers. Numeric and validity offsets must be nonnegative
             integers divisible by eight, measured from the payload start.
             The entire buffer must fit in the value.
 
@@ -266,12 +278,18 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
     payload += (-payload) % ALIGN
     blocks: dict[str, BlockModel] = {}
     for name, entry in header["blocks"].items():
+        count = _nonnegative_integer(entry.get("count"), f"{name}: count")
+        grid = entry.get("structural_shape")
+        if grid is not None:
+            grid = _dimensions(grid, f"{name}: structural_shape")
         columns: dict[str, ColumnModel] = {}
         for column_name, spec in entry["columns"].items():
-            dtype = spec["dtype"]
+            dtype = spec.get("dtype")
             if dtype not in DTYPES:
                 raise ValueError(f"{name}/{column_name}: dtype {dtype!r} is outside the closed set")
-            shape = tuple(int(n) for n in spec["shape"])
+            shape = _dimensions(spec.get("shape"), f"{name}/{column_name}: shape")
+            if not shape:
+                raise ValueError(f"{name}/{column_name}: shape needs a row dimension")
             if dtype == "string":
                 values = np.asarray(spec["values"], dtype=str).reshape(shape)
             else:
@@ -294,11 +312,10 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
                 },
                 context=STORED,
             )
-        grid = entry.get("structural_shape")
         blocks[name] = BlockModel(
-            count=int(entry["count"]),
+            count=count,
             columns=columns,
-            structural_shape=None if grid is None else tuple(grid),
+            structural_shape=grid,
             targets=entry.get("targets"),
             **entry.get("attributes", {}),
         )
@@ -497,9 +514,9 @@ class LmdbCollectionCodec(Codec):
         trajectory. Even an empty collection needs all four columns.
 
         Raises:
-            ValueError: A required column is missing or malformed, the frame
-                offsets break the prefix sum, or the integer counts in
-                ``meta`` disagree with the index.
+            ValueError: A required column is absent, nullable or has the wrong
+                dtype or shape, a record with frames has a false trajectory
+                flag, the prefix sum is broken, or counts disagree with ``meta``.
 
         Example:
             >>> from tempfile import TemporaryDirectory
@@ -524,10 +541,8 @@ class LmdbCollectionCodec(Codec):
                     )
                 schema = SequenceSchemaModel.model_validate(meta["sequence_schema"])
                 index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
-                for field in ("n_records", "n_frames"):
-                    if type(meta.get(field)) is not int or meta[field] < 0:
-                        raise ValueError(f"meta {field} must be a nonnegative integer")
-                n_records, total = meta["n_records"], meta["n_frames"]
+                n_records = _nonnegative_integer(meta.get("n_records"), "meta n_records")
+                total = _nonnegative_integer(meta.get("n_frames"), "meta n_frames")
                 if index.count != n_records:
                     raise ValueError(f"index has {index.count} rows, meta says {n_records} records")
                 for name, dtype in _INDEX_DTYPES.items():
@@ -544,15 +559,16 @@ class LmdbCollectionCodec(Codec):
                 # Python integers keep the prefix sum exact across the full u64 range.
                 first = index.columns["first_frame"].values.tolist()
                 counts = index.columns["n_frames"].values.tolist()
+                carries = index.columns["has_trajectory"].values.tolist()
                 expected = 0
-                for start, count in zip(first, counts, strict=True):
+                for start, count, present in zip(first, counts, carries, strict=True):
+                    if count and not present:
+                        raise ValueError("index has positive n_frames with false has_trajectory")
                     if start != expected:
                         raise ValueError("index first_frame is not the prefix sum of n_frames")
                     expected += count
                 if expected != total:
                     raise ValueError(f"index has {expected} frames, meta says {total}")
-                # Only the flag distinguishes an empty trajectory from an absent one.
-                carries = index.columns["has_trajectory"].values.tolist()
                 records = [
                     self._record(txn, r, first[r], counts[r], carries[r], schema)
                     for r in range(n_records)
@@ -602,7 +618,7 @@ class LmdbCollectionCodec(Codec):
                 blocks=decoded.blocks, meta=meta, meta_types=meta_types, box=decoded.box
             )
         trajectory = None
-        if count or carries_trajectory:
+        if carries_trajectory:
             frames, steps, times, cells, ordinals = [], [], [], [], []
             for j in range(count):
                 raw = txn.get(key(FRAME_PREFIX, first + j))

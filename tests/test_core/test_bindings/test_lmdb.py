@@ -40,12 +40,7 @@ from molrec.core.model import (
     TrajectoryModel,
     document,
 )
-
-
-def _column(dtype: str, values: list) -> ColumnModel:
-    numpy = {"f64": "float64", "u64": "uint64", "i8": "int8", "string": str}[dtype]
-    array = np.asarray(values, dtype=numpy)
-    return ColumnModel(dtype=dtype, shape=array.shape, values=array)
+from molrec.core.suite import CollectionSuite, _break_index, _column
 
 
 def _collection() -> CollectionModel:
@@ -122,18 +117,37 @@ class TestLmdbCollectionCodec:
         assert lengths == [3, None, 0][:size]
 
     def test_index_refusal_cases(self):
-        from molrec.core.suite import CollectionSuite
-
         ids = {
             case.id
             for case in CollectionSuite().cases()
             if case.backends == ("lmdb",) and case.rejects_on == "read" and case.expect_violation
         }
+        assert "reject-lmdb-index-has_trajectory-false" in ids
         assert {
             f"reject-lmdb-index-{name}-{defect}"
             for name in _INDEX_PIN
             for defect in ("missing", "dtype", "vector", "null")
         } <= ids
+
+    @pytest.mark.parametrize(
+        "name, defect, bad, message",
+        [
+            ("n_atoms", "missing-dtype", None, "records/n_atoms.*dtype"),
+            ("has_trajectory", "false", None, "has_trajectory"),
+            *(("records", "count", bad, "records.*count") for bad in (1.5, True, "1", -1)),
+            *(
+                ("n_frames", "shape", bad, "records/n_frames.*shape")
+                for bad in (1.5, True, "1", -1)
+            ),
+        ],
+    )
+    def test_malformed_index(self, tmp_path, name, defect, bad, message):
+        storage = LmdbCollectionStorage(tmp_path / "bad.mrec.lmdb")
+        codec = LmdbCollectionCodec()
+        codec.write(_collection(), storage)
+        _break_index(storage, name=name, defect=defect, bad=bad)
+        with pytest.raises(ValueError, match=message):
+            codec.read(storage)
 
     @pytest.mark.parametrize("field", ["n_records", "n_frames"])
     def test_index_counts_must_match_meta_exactly(self, tmp_path, field):
@@ -157,6 +171,7 @@ class TestLmdbCollectionCodec:
         codec.write(CollectionModel(meta=source.meta, records=[record, record]), storage)
         with storage.open(write=True) as env, env.begin(write=True) as txn:
             index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+            index.columns["has_trajectory"] = _column("bool", [True, True])
             index.columns["first_frame"] = _column("u64", [0, 2**64 - 1])
             index.columns["n_frames"] = _column("u64", [2**64 - 1, 1])
             txn.put(INDEX_KEY, encode_frame({INDEX_BLOCK: index}, {}))
@@ -196,6 +211,11 @@ class TestLmdbCollectionCodec:
 
 
 class TestFrameBytes:
+    def test_structural_dimensions_are_integers(self):
+        block = BlockModel(count=1).model_copy(update={"structural_shape": (True,)})
+        with pytest.raises(ValueError, match="atoms.*structural_shape"):
+            decode_frame(encode_frame({"atoms": block}, {}))
+
     def test_every_buffer_is_eight_byte_aligned(self):
         # An odd-length int8 column first puts the next buffer off 8 unless padded.
         block = BlockModel(
