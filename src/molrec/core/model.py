@@ -1971,7 +1971,9 @@ class MetricsNodeModel(NodeModel):
     @model_validator(mode="after")
     def check_wal_path(self) -> MetricsNodeModel:
         for name in (*self.arrays, *self.groups):
-            if _ascii_folded(name) == METRICS_WAL:
+            # Zarr treats backslashes as separators and drops empty components.
+            first = name.replace("\\", "/").lstrip("/").partition("/")[0]
+            if _ascii_folded(first) == METRICS_WAL:
                 raise ValueError(f"{METRICS_WAL} is reserved for the plain metrics WAL")
         return self
 

@@ -559,6 +559,26 @@ def test_metrics_reserves_plain_wal_path(tmp_path: Path, kind: str) -> None:
         codec.read(storage)
 
 
+@pytest.mark.parametrize("kind", ["arrays", "groups"])
+@pytest.mark.parametrize(
+    "name", [r"\metrics.jsonl", "metrics.jsonl\\", r"\\MeTrIcS.JsOnL\\", r"metrics.jsonl\\child"]
+)
+def test_metrics_rejects_wal_alias_before_publication(tmp_path: Path, kind: str, name: str) -> None:
+    child = _metric_array("i64", [1]) if kind == "arrays" else NodeModel()
+    with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+        MetricsNodeModel(**{kind: {name: child}})
+
+    codec = ZarrRecordCodec()
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    original = RecordModel(meta={}, status={"state": "running"}, metrics={"wal": b""})
+    codec.write(original, storage)
+    replacement = RecordModel(meta={}, status={"state": "running"}, metrics={})
+    getattr(replacement.metrics, kind)[name] = child
+    with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+        codec.write(replacement, storage)
+    assert codec.read(storage) == original
+
+
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("history", ["golden", "extended", "empty", "absent", "no-metrics"])
 def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> None:
