@@ -1719,16 +1719,22 @@ class ModuleModel(DocumentModel):
 
 def _rfc3339(value: str) -> str:
     """An RFC 3339 timestamp with an explicit offset, kept as written."""
+    # fromisoformat also accepts short offsets and normalizes overflowing minutes.
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+        r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+        value,
+        re.ASCII,
+    ):
+        raise ValueError(f"{value!r} is not an RFC 3339 timestamp with an explicit offset")
     try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+        datetime.fromisoformat(value.replace("z", "Z"))
     except ValueError:
         raise ValueError(f"{value!r} is not an RFC 3339 timestamp") from None
-    if "T" not in value.upper() or moment.tzinfo is None:
-        raise ValueError(f"{value!r} names no instant: RFC 3339 needs a date, a time and an offset")
     return value
 
 
-#: An instant: RFC 3339 with an explicit offset (``Z`` or ``+hh:mm``).
+#: An instant: RFC 3339 with an explicit offset (``Z`` or ``±hh:mm``).
 Timestamp = Annotated[
     str,
     AfterValidator(_rfc3339),
