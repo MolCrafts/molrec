@@ -157,6 +157,26 @@ class ObservablesSuite(Suite):
             model=ObservablesModel(observables={"energy": energy}),
         )
 
+        series = _observable("scalar", _array("f64", [1.0, 2.0]), description="energy")
+        for label, patch in (
+            ("zero", {"time_dependent": 0}),
+            ("one", {"time_dependent": 1}),
+            ("string-false", {"time_dependent": "false"}),
+            ("string-true", {"time_dependent": "true"}),
+            ("null", {"time_dependent": None}),
+            ("missing", {}),
+        ):
+            yield Case(
+                id=f"reject-time-dependent-{label}",
+                exercises="time_dependent must be present and a JSON boolean",
+                expect_violation="invalid_time_dependent",
+                tamper=_tamper_group(
+                    "observables/meta/energy",
+                    attrs={"kind": "scalar", "description": "energy"} | patch,
+                ),
+                model=ObservablesModel(observables={"energy": series}),
+            )
+
         yield Case(
             id="reject-name-meta",
             exercises="meta names the metadata group; an observable cannot take it",
