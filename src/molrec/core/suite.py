@@ -2243,6 +2243,22 @@ class RecordSuite(Suite):
         )
 
         yield Case(
+            id="method-producer-keys",
+            exercises="a classical method keeps the producer's null order and mixed stages array",
+            model=RecordModel(
+                meta=meta,
+                status=StatusModel(state="running"),
+                method=MethodModel(
+                    type="classical",
+                    description="NVT",
+                    engine=EngineModel(name="lammps"),
+                    order=None,
+                    stages=[True, None, 1.25],
+                ),
+            ),
+        )
+
+        yield Case(
             id="method-workflow",
             exercises="a workflow method keeps its stage order and each stage's own method "
             "document, beside the status that makes the record a run",

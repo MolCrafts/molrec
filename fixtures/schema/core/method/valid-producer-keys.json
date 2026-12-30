@@ -1,0 +1,7 @@
+{
+  "description": "NVT",
+  "engine": {"name": "molrs"},
+  "order": null,
+  "stages": [true, null, 1.25],
+  "type": "classical"
+}

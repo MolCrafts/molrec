@@ -1,0 +1,14 @@
+{
+  "description": "simulation",
+  "engine": {"name": "molpy"},
+  "order": ["run"],
+  "stages": {
+    "run": {
+      "description": "NVT",
+      "engine": {"name": "molrs"},
+      "order": [],
+      "type": "workflow"
+    }
+  },
+  "type": "workflow"
+}
