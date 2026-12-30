@@ -579,6 +579,13 @@ def test_metrics_rejects_wal_alias_before_publication(tmp_path: Path, kind: str,
     assert codec.read(storage) == original
 
 
+def test_wal_only_requires_a_file_and_no_group_content() -> None:
+    with pytest.raises(ValueError, match="WAL-only"):
+        MetricsNodeModel(wal_only=True)
+    with pytest.raises(ValueError, match="WAL-only"):
+        MetricsNodeModel(wal_only=True, wal=b"", attributes={"extra": 1})
+
+
 def test_root_alias_cannot_create_a_wal_node(tmp_path: Path) -> None:
     codec = ZarrRecordCodec()
     storage = ZarrRecordStorage(tmp_path / "run.mrec")
@@ -594,9 +601,12 @@ def test_root_alias_cannot_create_a_wal_node(tmp_path: Path) -> None:
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("history", ["golden", "extended", "empty", "absent", "no-metrics"])
 def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> None:
-    fixture = Path(__file__).resolve().parents[3] / "fixtures/run-minimal"
-    golden = (fixture / "metrics/metrics.jsonl").read_bytes()
-    catalog = json.loads((fixture / "attrs/metrics.summary.json").read_bytes())
+    from scripts.pin_metrics_catalog import pin
+    from scripts.pin_metrics_events import GOLDEN
+
+    golden = GOLDEN.read_bytes()
+    expected = pin()
+    catalog = expected["catalog"]
     assert len(golden) == 233 and golden.count(b"\n") == 3 and golden.endswith(b"\n")
     assert hashlib.sha256(golden).hexdigest() == (
         "2c17c0390c815fab06622e47cd32196cbb53a86938f530c17a43f78d84d4db9c"
@@ -615,22 +625,17 @@ def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> 
         del catalog["wal"]
         wal = b"" if history == "empty" else None
 
-    first, second = "2026-08-04T00:00:01+00:00", "2026-08-04T00:00:02+00:00"
     groups = {
         name: NodeModel(
             arrays={
-                "train%2Floss": _metric_array(dtype, train),
-                "eval%2FMAE": _metric_array(dtype, evaluation),
+                key: _metric_array(dtype, columns[name])
+                for key, columns in expected["columns"].items()
             }
         )
-        for name, dtype, train, evaluation in [
-            ("series", "f64", [0.5, 0.25], [0.1]),
-            ("steps", "i64", [1, 2], [2]),
-            ("wall_time", "string", [first, second], [second]),
-        ]
+        for name, dtype in [("series", "f64"), ("steps", "i64"), ("wall_time", "string")]
     }
     record = RecordModel(
-        meta=MetaModel(modules={"note": {}}),
+        meta=MetaModel(modules={"note": {}, "training": {}}),
         status=StatusModel(state="running"),
         method=MethodModel(
             type="training", description="fit", engine={"name": "trainer", "version": "1"}
@@ -671,7 +676,12 @@ def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> 
             update={"metrics": record.metrics.model_copy(update={"wal": wal})}
         )
     assert not diff(record, copied)
-    assert not diff(record, codec.read(target))
+    stored, view = codec.read(target, reconciled=True)
+    assert not diff(record, stored)
+    if history == "extended":
+        assert [event.value for event in view.series["train/loss"]] == [0.5, 0.25, 0.2]
+        assert view.series["train/loss"][1].tags == {"split": "a"}
+        assert view.series["review"][0].value == {"ok": True}
 
 
 class TestPublishing:

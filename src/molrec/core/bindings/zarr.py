@@ -92,6 +92,7 @@ from molrec.core.model import (
     StatusModel,
     TrajectoryBoxModel,
     TrajectoryModel,
+    check_reserved_path,
     check_target,
     coerce_meta_value,
     decode_typed_meta,
@@ -1588,9 +1589,7 @@ class ZarrRecordCodec(Codec):
         # Sections the contract does not define go back exactly as they came.
         for name, node in (model.model_extra or {}).items():
             # An extension path must not bypass the metrics child reservation.
-            first = name.replace("\\", "/").lstrip("/").partition("/")[0]
-            if first.isascii() and first.lower() == RECORD_METRICS:
-                raise ValueError(f"{name!r} aliases the reserved metrics section")
+            check_reserved_path(name, RECORD_METRICS, "the metrics section")
             write_node(root.create_group(name), node)
         for name, frame in (
             (RECORD_FRAME, model.frame),

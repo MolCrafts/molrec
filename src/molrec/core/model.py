@@ -2031,6 +2031,13 @@ class NodeModel(BaseModel):
 METRICS_WAL = "metrics.jsonl"
 
 
+def check_reserved_path(name: str, reserved: str, purpose: str) -> None:
+    """Reject a reserved child or descendant, including Zarr separator aliases."""
+    first = name.replace("\\", "/").lstrip("/").partition("/")[0]
+    if _ascii_folded(first) == _ascii_folded(reserved):
+        raise ValueError(f"{name!r} aliases {reserved!r}, reserved for {purpose}")
+
+
 class MetricsNodeModel(NodeModel):
     """The metrics group and its optional plain file, ``metrics/metrics.jsonl``.
 
@@ -2047,10 +2054,7 @@ class MetricsNodeModel(NodeModel):
         if self.wal_only and (self.wal is None or self.attributes or self.arrays or self.groups):
             raise ValueError("WAL-only storage requires a log and no Zarr content")
         for name in (*self.arrays, *self.groups):
-            # Zarr treats backslashes as separators and drops empty components.
-            first = name.replace("\\", "/").lstrip("/").partition("/")[0]
-            if _ascii_folded(first) == METRICS_WAL:
-                raise ValueError(f"{METRICS_WAL} is reserved for the plain metrics WAL")
+            check_reserved_path(name, METRICS_WAL, "the plain metrics WAL")
         return self
 
 
