@@ -8,6 +8,8 @@ lean on the models to fill in what they dropped, writers that change a width.
 
 from __future__ import annotations
 
+import runpy
+import sys
 import types
 from collections.abc import Iterable
 from pathlib import Path
@@ -20,7 +22,7 @@ from pydantic import BaseModel
 import molrec
 from molrec.core.bindings.zarr import ZarrFrameBinding, ZarrFrameCodec, ZarrFrameStorage
 from molrec.core.model import NUMPY_DTYPE, BlockModel, ColumnModel, FrameModel
-from molrec.core.suite import FrameSuite
+from molrec.core.suite import FrameSuite, RecordSuite
 from molrec.refusal import as_refusal
 from molrec.registry import REGISTRY
 from molrec.report import Violation
@@ -66,6 +68,52 @@ def _failed(report: molrec.report.Report, direction: str) -> set[str]:
 def _negatives(module: str) -> set[str]:
     suite = REGISTRY.suite_for(module)()
     return {case.id for case in suite.cases() if case.expect_violation}
+
+
+def test_metrics_adapter_preserves_wal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stub only the import-time version and exception, without loading molrs.
+    core = types.SimpleNamespace(BlockDtypeError=ValueError)
+    monkeypatch.setitem(sys.modules, "molpy", types.SimpleNamespace(core=core, __version__="test"))
+    adapter = runpy.run_path(str(Path(__file__).with_name("molrs_adapter.py")))
+    suite = RecordSuite()
+    record = next(case.model for case in suite.cases() if case.id == "metrics-wal")
+    for wal in (record.metrics.wal, b"", None, '{"v":"μ"}\r\n'.encode()):
+        metrics = record.metrics.model_copy(update={"wal": wal})
+        section = adapter["_to_metrics"](metrics)
+        assert section.get("wal") == wal
+        actual = adapter["_from_metrics"](section)
+        assert actual.get("wal") == wal
+        assert not suite.compare(
+            record.model_copy(update={"metrics": metrics}),
+            record.model_copy(update={"metrics": actual}),
+        )
+
+    torn = b'{"k":"\xe2\x82'
+    metrics = molrec.core.model.MetricsNodeModel(wal_only=True, wal=torn)
+    section = adapter["_to_metrics"](metrics)
+    assert section["wal"] == torn
+    assert adapter["_from_metrics"](section) == metrics.model_dump()
+
+
+def test_record_suite_detects_lost_watermark_without_wal() -> None:
+    suite = RecordSuite()
+    expected = next(case.model for case in suite.cases() if case.id == "metrics-series")
+    assert expected.metrics.wal is None
+    attrs = dict(expected.metrics.attributes)
+    assert attrs.pop("wal") == {"lines": 2, "bytes": 10}
+    metrics = expected.metrics.model_copy(update={"attributes": attrs})
+    actual = expected.model_copy(update={"metrics": metrics})
+    assert [v.path for v in suite.compare(expected, actual)] == ["/metrics/attributes/wal"]
+
+
+def test_record_suite_detects_missing_or_reordered_wal() -> None:
+    suite = RecordSuite()
+    expected = next(case.model for case in suite.cases() if case.id == "metrics-wal")
+    lines = expected.metrics.wal.splitlines(keepends=True)
+    for wal in (None, b"".join(reversed(lines))):
+        metrics = expected.metrics.model_copy(update={"wal": wal})
+        actual = expected.model_copy(update={"metrics": metrics})
+        assert [v.path for v in suite.compare(expected, actual)] == ["/metrics/wal"]
 
 
 # ---------------------------------------------------------------------------

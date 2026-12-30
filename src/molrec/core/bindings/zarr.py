@@ -52,6 +52,7 @@ from typing import Any, BinaryIO, ClassVar
 import numpy as np
 import zarr
 from zarr.codecs import Crc32cCodec, GzipCodec, ZstdCodec
+from zarr.core.buffer import default_buffer_prototype
 from zarr.core.sync import sync
 
 from molrec import jsonvalue
@@ -65,6 +66,7 @@ from molrec.chunking import (
     rows_per_chunk,
 )
 from molrec.core.model import (
+    METRICS_WAL,
     NUMPY_DTYPE,
     RESERVED_BLOCK_NAMES,
     RESERVED_TRAJECTORY_NAMES,
@@ -82,6 +84,7 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
     NodeModel,
     RecordModel,
     SequenceBlockModel,
@@ -89,6 +92,7 @@ from molrec.core.model import (
     StatusModel,
     TrajectoryBoxModel,
     TrajectoryModel,
+    check_reserved_path,
     check_target,
     coerce_meta_value,
     decode_typed_meta,
@@ -1428,13 +1432,36 @@ def _recover_metrics(path: Path) -> None:
     shutil.rmtree(pending)
 
 
-def _metrics_node(root: zarr.Group, name: str = RECORD_METRICS) -> NodeModel | None:
+def _check_metrics_extension(name: str) -> None:
+    check_reserved_path(name, RECORD_METRICS, "the metrics section")
+    check_reserved_path(name, _METRICS_PENDING, "metrics staging and recovery")
+
+
+async def _check_metrics_root(path: zarr.storage.StorePath) -> None:
+    """Check raw entries because a WAL or backup may lack group metadata."""
+    async for name in path.store.list_dir(path.path):
+        if name not in (RECORD_METRICS, _METRICS_PENDING):
+            _check_metrics_extension(name)
+
+
+async def _check_wal_children(path: zarr.storage.StorePath) -> None:
+    """Check for reserved paths even when Zarr cannot enumerate the group."""
+    # A live log need not have parent metadata. A plain file has no keys
+    # below it, even when empty. A Zarr node or descendant does.
+    async for child in path.store.list_dir(path.path):
+        if child == METRICS_WAL and await (path / child).is_empty():
+            continue
+        check_reserved_path(child, METRICS_WAL, "the plain metrics WAL")
+
+
+def _metrics_node(root: zarr.Group, name: str = RECORD_METRICS) -> MetricsNodeModel | None:
+    sync(_check_wal_children(root.store_path / name))
     if name not in root:
         return None
     # The live log is intentionally a plain file beside the Zarr children.
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=r"Object at metrics\.jsonl is not recognized.*")
-        return read_node(root[name])
+        return MetricsNodeModel.model_validate(read_node(root[name]))
 
 
 def _publish_metrics(path: Path, node: NodeModel, *, columns: bool) -> None:
@@ -1471,8 +1498,14 @@ class RecordMetricsWriter:
         meta = MetaModel.model_validate(
             dict(root[RECORD_META].attrs) if RECORD_META in root else {}
         )
-        _recover_metrics(storage.path / RECORD_METRICS)
-        node = _metrics_node(root) or NodeModel()
+        sync(_check_metrics_root(root.store_path))
+        path = storage.path / RECORD_METRICS
+        # Validate the directory that recovery will keep before moving any files.
+        name = (
+            _BACKUP if not path.exists() and (storage.path / _BACKUP).exists() else RECORD_METRICS
+        )
+        node = _metrics_node(root, name) or NodeModel()
+        _recover_metrics(path)
         log = MetricWal.record(storage.path, meta=meta)
         wal = log.read(writer=True)
         view = reconcile(node, wal, meta=meta, writer=True)
@@ -1563,6 +1596,7 @@ class ZarrRecordCodec(Codec):
         self._forcefields = ZarrForceFieldCodec()
 
     def write(self, model: RecordModel, storage: ZarrRecordStorage) -> None:
+        """Publish the record and any plain metrics WAL together."""
         require_stated_units(model, model.meta.units)
         with storage.replaced() as root:
             self._write_sections(root, model)
@@ -1573,11 +1607,18 @@ class ZarrRecordCodec(Codec):
             if section is not None:
                 root.create_group(name).attrs.update(document(section))
         if model.metrics is not None:
-            write_node(root.create_group(RECORD_METRICS), model.metrics)
+            model.metrics.check_wal_path()
+            if not model.metrics.wal_only:
+                write_node(root.create_group(RECORD_METRICS), model.metrics)
+            if model.metrics.wal is not None:
+                buffer = default_buffer_prototype().buffer.from_bytes(model.metrics.wal)
+                sync((root.store_path / RECORD_METRICS / METRICS_WAL).set(buffer))
         if model.observables is not None:
             self._observables().write_into(root.create_group(RECORD_OBSERVABLES), model.observables)
         # Sections the contract does not define go back exactly as they came.
         for name, node in (model.model_extra or {}).items():
+            # An extension path must not bypass the metrics child reservation.
+            _check_metrics_extension(name)
             write_node(root.create_group(name), node)
         for name, frame in (
             (RECORD_FRAME, model.frame),
@@ -1606,12 +1647,26 @@ class ZarrRecordCodec(Codec):
     def read(
         self, storage: ZarrRecordStorage, *, reconciled: bool = False
     ) -> RecordModel | tuple[RecordModel, MetricsView]:
-        """With reconciled=True return (stored record, merged metrics) without writing."""
+        """Retain the complete WAL, including any torn tail, without modifying storage.
+
+        With reconciled=True return (stored record, merged metrics). Only the
+        logical view interprets complete events and applies the watermark.
+        """
         root = storage.root(mode="r")
         meta = dict(root[RECORD_META].attrs) if RECORD_META in root else {}
+        sync(_check_metrics_root(root.store_path))
         metrics = RECORD_METRICS
         if metrics not in root and not sync((root.store_path / _BACKUP).is_empty()):
             metrics = _BACKUP
+        section = _metrics_node(root, metrics)
+        path = root.store_path / metrics / METRICS_WAL
+        buffer = sync(path.get())
+        raw = buffer.to_bytes() if buffer is not None else None
+        if raw is not None:
+            if section is None:
+                section = MetricsNodeModel(wal=raw, wal_only=True)
+            else:
+                section = section.model_copy(update={"wal": raw})
         # A WAL-only metrics directory has no Zarr metadata yet.
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -1637,7 +1692,7 @@ class ZarrRecordCodec(Codec):
             observables=self._observables().read_from(root[RECORD_OBSERVABLES])
             if RECORD_OBSERVABLES in root
             else None,
-            metrics=_metrics_node(root, metrics),
+            metrics=section,
             **{
                 name: read_node(member)
                 for name, member in members
@@ -1646,10 +1701,8 @@ class ZarrRecordCodec(Codec):
         )
         require_stated_units(record, record.meta.units)
         if reconciled:
-            path = root.store_path / metrics / "metrics.jsonl"
-            buffer = sync(path.get())
             wal = WalRead.collect(
-                io.BytesIO(buffer.to_bytes()) if buffer is not None else None,
+                io.BytesIO(raw) if raw is not None else None,
                 MetricSeries(meta=record.meta),
                 str(path),
             )

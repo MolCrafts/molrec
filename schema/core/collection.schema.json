@@ -1046,6 +1046,50 @@
       "title": "MethodModel",
       "type": "object"
     },
+    "MetricsNodeModel": {
+      "description": "The metrics group and its optional plain file, ``metrics/metrics.jsonl``.\n\n``wal`` holds the complete file bytes, including history before the\nwatermark in ``attributes[\"wal\"]``. None means absent, b\"\" means empty.\n``wal_only`` means the live directory has no Zarr group metadata yet.",
+      "properties": {
+        "arrays": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ArrayNodeModel"
+          },
+          "title": "Arrays",
+          "type": "object"
+        },
+        "attributes": {
+          "additionalProperties": true,
+          "title": "Attributes",
+          "type": "object"
+        },
+        "groups": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeModel"
+          },
+          "title": "Groups",
+          "type": "object"
+        },
+        "wal": {
+          "anyOf": [
+            {
+              "format": "binary",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wal"
+        },
+        "wal_only": {
+          "default": false,
+          "title": "Wal Only",
+          "type": "boolean"
+        }
+      },
+      "title": "MetricsNodeModel",
+      "type": "object"
+    },
     "ModuleModel": {
       "additionalProperties": true,
       "description": "A shared interpretation beyond this specification that the record uses,\nkeyed by its name under ``meta/modules``: optionally the URL of its\nspecification, plus module-specific keys.",
@@ -1266,7 +1310,7 @@
           ]
         }
       ],
-      "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\nFor each custom method type, including nested workflow stages, declare\nthe exact type name in ``meta.modules``. Record validation and Zarr reads\nenforce this rule. A standalone :class:`MethodModel` has no record metadata\nand preserves custom fields without interpreting them.\n\n>>> from molrec.core.model import RecordModel\n>>> record = RecordModel.model_validate({\n...     \"meta\": {\"modules\": {\"docking\": {}}},\n...     \"status\": {\"state\": \"running\"},\n...     \"method\": {\"type\": \"docking\", \"description\": \"screen\", \"engine\": {\"name\": \"dock\"}},\n... })\n>>> record.method.type\n'docking'\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\ncarries the stored subtree as a :class:`NodeModel`. For logical events\nand series in logging order, see :mod:`molrec.metrics`.",
+      "description": "The record root.\n\n``meta`` is always present (an empty document is a valid one), plus at\nleast one of ``frame``, ``system``, ``trajectory``, ``forcefield`` or\n``status`` -- a record of ``meta`` and ``forcefield`` alone is a\nforce-field package. Each of\nthose is a valid **sole** section beside ``meta``: a trajectory-only\nrecord is conforming and a reader must not require a frame beside it,\nbecause frames may embed full blocks including topology.\n\nFor each custom method type, including nested workflow stages, declare\nthe exact type name in ``meta.modules``. Record validation and Zarr reads\nenforce this rule. A standalone :class:`MethodModel` has no record metadata\nand preserves custom fields without interpreting them.\n\n>>> from molrec.core.model import RecordModel\n>>> record = RecordModel.model_validate({\n...     \"meta\": {\"modules\": {\"docking\": {}}},\n...     \"status\": {\"state\": \"running\"},\n...     \"method\": {\"type\": \"docking\", \"description\": \"screen\", \"engine\": {\"name\": \"dock\"}},\n... })\n>>> record.method.type\n'docking'\n\n``observables`` is the section\n(:class:`molrec.observables.model.ObservablesModel`). ``metrics``\ncarries the stored subtree and raw WAL as a :class:`MetricsNodeModel`.\nFor logical events and series in logging order, see :mod:`molrec.metrics`.",
       "properties": {
         "forcefield": {
           "anyOf": [
@@ -1307,7 +1351,7 @@
         "metrics": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NodeModel"
+              "$ref": "#/$defs/MetricsNodeModel"
             },
             {
               "type": "null"

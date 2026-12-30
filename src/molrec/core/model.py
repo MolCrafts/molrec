@@ -2028,6 +2028,36 @@ class NodeModel(BaseModel):
         return self
 
 
+METRICS_WAL = "metrics.jsonl"
+
+
+def check_reserved_path(name: str, reserved: str, purpose: str) -> None:
+    """Reject a reserved child or descendant, including Zarr separator aliases."""
+    first = name.replace("\\", "/").lstrip("/").partition("/")[0]
+    if _ascii_folded(first) == _ascii_folded(reserved):
+        raise ValueError(f"{name!r} aliases {reserved!r}, reserved for {purpose}")
+
+
+class MetricsNodeModel(NodeModel):
+    """The metrics group and its optional plain file, ``metrics/metrics.jsonl``.
+
+    ``wal`` holds the complete file bytes, including history before the
+    watermark in ``attributes["wal"]``. None means absent, b"" means empty.
+    ``wal_only`` means the live directory has no Zarr group metadata yet.
+    """
+
+    wal: bytes | None = None
+    wal_only: bool = False
+
+    @model_validator(mode="after")
+    def check_wal_path(self) -> MetricsNodeModel:
+        if self.wal_only and (self.wal is None or self.attributes or self.arrays or self.groups):
+            raise ValueError("WAL-only storage requires a log and no Zarr content")
+        for name in (*self.arrays, *self.groups):
+            check_reserved_path(name, METRICS_WAL, "the plain metrics WAL")
+        return self
+
+
 # ---------------------------------------------------------------------------
 # The forcefield section (docs/spec/forcefield.md)
 #
@@ -2540,8 +2570,8 @@ class RecordModel(BaseModel):
 
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
-    carries the stored subtree as a :class:`NodeModel`. For logical events
-    and series in logging order, see :mod:`molrec.metrics`.
+    carries the stored subtree and raw WAL as a :class:`MetricsNodeModel`.
+    For logical events and series in logging order, see :mod:`molrec.metrics`.
     """
 
     model_config = ConfigDict(
@@ -2563,7 +2593,7 @@ class RecordModel(BaseModel):
     forcefield: ForceFieldModel | None = None
     status: StatusModel | None = None
     method: MethodModel | None = None
-    metrics: NodeModel | None = None
+    metrics: MetricsNodeModel | None = None
     observables: _observables.ObservablesModel | None = None
 
     @model_validator(mode="after")

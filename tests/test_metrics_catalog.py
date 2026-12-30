@@ -23,6 +23,29 @@ def record(tmp_path):
     return codec, store, path
 
 
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("raw", [b"", GOLDEN.read_bytes() + b"\xe2\x82"])
+def test_copy_wal_without_group(record, packed, raw):
+    from molrec.core.bindings.zarr import PackedRecordStorage, pack
+
+    codec, store, path = record
+    path.write_bytes(raw)
+    source = store
+    if packed:
+        archive = store.path.with_suffix(".mrec.zip")
+        pack(store.path, archive)
+        source = PackedRecordStorage(archive)
+    stored = codec.read(source)
+    assert stored.metrics.wal_only and stored.metrics.wal == raw
+    target = ZarrRecordStorage(store.path.with_name("copy.mrec"))
+    codec.write(stored, target)
+    assert (target.path / "metrics/metrics.jsonl").read_bytes() == raw
+    assert not (target.path / "metrics/zarr.json").exists()
+    copied, view = codec.read(target, reconciled=True)
+    assert copied == stored
+    assert len(view.series.get("train/loss", [])) == (2 if raw else 0)
+
+
 def test_golden(record):
     codec, store, path = record
     path.write_bytes(GOLDEN.read_bytes())
@@ -339,14 +362,16 @@ def test_invalid_boundary_never_truncates(record, mark):
     assert path.read_bytes() == raw
 
 
-def test_corrupt_complete_line(record):
+@pytest.mark.parametrize("raw", [b"{\n{", b'{"k":"\xe2\x82\n'])
+def test_corrupt_complete_line(record, raw):
     codec, store, path = record
-    path.write_bytes(b"{\n{")
+    path.write_bytes(raw)
+    assert codec.read(store).metrics.wal == raw
     with pytest.raises(ValueError, match="line 1"):
         codec.read(store, reconciled=True)
     with pytest.raises(ValueError, match="line 1"), codec.metrics_writer(store):
         pytest.fail("opened corrupt WAL")
-    assert path.read_bytes() == b"{\n{"
+    assert path.read_bytes() == raw
 
 
 def test_zero_coverage_and_empty_dense_series(record):
@@ -395,7 +420,9 @@ def test_out_of_range_reopen_keeps_original_wal(record):
     with pytest.raises(ValueError, match="i64"), codec.metrics_writer(store):
         pytest.fail("unrepresentable dense step")
     assert path.read_bytes() == raw
-    assert codec.read(store).metrics is None
+    assert "metrics" not in store.root(mode="r")
+    metrics = codec.read(store).metrics
+    assert metrics.wal_only and metrics.wal == raw
 
 
 def test_tag_positions_after_loss_in_middle_of_unstepped_history(record):
@@ -494,7 +521,13 @@ def test_interrupted_first_rename(record, monkeypatch, rollback):
     assert [p.value for p in view.series["loss"]] == [1, 2]
     archive = store.path.with_suffix(".mrec.zip")
     pack(store.path, archive)
-    _, packed = fresh.read(PackedRecordStorage(archive), reconciled=True)
+    packed_record, packed = fresh.read(PackedRecordStorage(archive), reconciled=True)
+    for source in (stored, packed_record):
+        assert source.metrics.wal == raw
+        target = ZarrRecordStorage(store.path.with_name("copy.mrec"))
+        fresh.write(source, target)
+        assert (target.path / "metrics/metrics.jsonl").read_bytes() == raw
+        assert fresh.read(target) == stored
     assert [p.value for p in packed.series["loss"]] == [1, 2]
     with fresh.metrics_writer(store) as writer:
         assert path.read_bytes() == raw

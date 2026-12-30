@@ -11,6 +11,7 @@ always-present ``meta/`` group, and the reader's refusal of a non-monotonic ``of
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,13 +19,16 @@ import numpy as np
 import pytest
 import zarr
 
+from molrec.compare import diff
 from molrec.core.bindings.zarr import (
+    PackedRecordStorage,
     ZarrFrameCodec,
     ZarrFrameStorage,
     ZarrRecordCodec,
     ZarrRecordStorage,
     ZarrTrajectoryCodec,
     ZarrTrajectoryStorage,
+    pack,
     read_block,
     write_block,
 )
@@ -38,11 +42,14 @@ from molrec.core.model import (
     MetaModel,
     MetaSeriesModel,
     MethodModel,
+    MetricsNodeModel,
+    NodeModel,
     RecordModel,
     StatusModel,
     TrajectoryBoxModel,
     TrajectoryModel,
 )
+from molrec.core.suite import _metric_array
 
 
 def _atoms(*xs: float) -> BlockModel:
@@ -479,7 +486,7 @@ def test_a_trajectory_mask_is_dense_over_the_rows(tmp_path: Path) -> None:
 
 
 def test_the_record_codec_carries_unknown_content_through(tmp_path: Path) -> None:
-    from molrec.core.model import ArrayNodeModel, NodeModel
+    from molrec.core.model import ArrayNodeModel
 
     vendor = NodeModel(
         attributes={"tool": "x", "maybe": None},
@@ -520,6 +527,232 @@ def test_the_record_codec_carries_unknown_content_through(tmp_path: Path) -> Non
     assert back.model_extra == {"x_vendor": vendor}
 
 
+@pytest.mark.parametrize("kind", ["arrays", "groups"])
+def test_metrics_reserves_plain_wal_path(tmp_path: Path, kind: str) -> None:
+    name = "metrics.jsonl"
+    child = _metric_array("i64", [1]) if kind == "arrays" else NodeModel()
+    children = {kind: {name: child}}
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        MetricsNodeModel(**children)
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        MetricsNodeModel(**{kind: {name.upper(): child}})
+
+    # The reservation applies only to the immediate children of metrics.
+    record = RecordModel(
+        meta={}, status={"state": "running"}, metrics={"groups": {"nested": NodeModel(**children)}}
+    )
+    codec = ZarrRecordCodec()
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(record, storage)
+    assert not diff(record, codec.read(storage))
+
+    getattr(record.metrics, kind)[name] = child
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        codec.write(record, storage)
+
+    metrics = storage.root(mode="a")["metrics"]
+    if kind == "arrays":
+        metrics.create_array(name, data=np.array([1], dtype="int64"))
+    else:
+        metrics.create_group(name)
+    with pytest.raises(ValueError, match="metrics.jsonl"):
+        codec.read(storage)
+
+
+@pytest.mark.parametrize("kind", ["arrays", "groups"])
+@pytest.mark.parametrize(
+    "name", [r"\metrics.jsonl", "metrics.jsonl\\", r"\\MeTrIcS.JsOnL\\", r"metrics.jsonl\\child"]
+)
+def test_metrics_rejects_wal_alias_before_publication(tmp_path: Path, kind: str, name: str) -> None:
+    child = _metric_array("i64", [1]) if kind == "arrays" else NodeModel()
+    with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+        MetricsNodeModel(**{kind: {name: child}})
+
+    codec = ZarrRecordCodec()
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    original = RecordModel(meta={}, status={"state": "running"}, metrics={"wal": b""})
+    codec.write(original, storage)
+    replacement = RecordModel(meta={}, status={"state": "running"}, metrics={})
+    getattr(replacement.metrics, kind)[name] = child
+    with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+        codec.write(replacement, storage)
+    assert codec.read(storage) == original
+
+
+@pytest.mark.parametrize("backup", [False, True])
+@pytest.mark.parametrize("reserved", ["metrics.jsonl", "metrics.jsonl/child", "METRICS.JSONL"])
+def test_reserved_wal_without_parent_metadata(tmp_path: Path, backup: bool, reserved: str) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}), store)
+    metrics = store.path / ("__molrec_metrics/metrics" if backup else "metrics")
+    zarr.open_group(metrics / reserved, mode="w")
+    assert not (metrics / "zarr.json").exists()
+    archive = tmp_path / "run.mrec.zip"
+    pack(store.path, archive)
+    for source in (store, PackedRecordStorage(archive)):
+        with pytest.raises(ValueError, match="reserved for the plain metrics WAL"):
+            codec.read(source)
+    with (
+        pytest.raises(ValueError, match="reserved for the plain metrics WAL"),
+        codec.metrics_writer(store),
+    ):
+        pytest.fail("opened reserved WAL node")
+    assert (metrics / reserved / "zarr.json").is_file()
+    assert not (metrics / "zarr.json").exists()
+
+
+def test_metrics_writer_rejects_alias_before_repair(tmp_path: Path) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}, metrics={}), store)
+    group = store.root()["metrics"]
+    group.attrs["wal"] = {"lines": 2, "bytes": 10}
+    group.create_group("METRICS.JSONL")
+    metrics = store.path / "metrics"
+    # A case-sensitive store can hold both the alias and a torn log.
+    if not (metrics / "metrics.jsonl").exists():
+        (metrics / "metrics.jsonl").write_bytes(b"{")
+    before = {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()}
+    with (
+        pytest.raises(ValueError, match="reserved for the plain metrics WAL"),
+        codec.metrics_writer(store),
+    ):
+        pytest.fail("opened reserved WAL alias")
+    assert {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()} == before
+
+
+def test_wal_only_requires_a_file_and_no_group_content() -> None:
+    with pytest.raises(ValueError, match="WAL-only"):
+        MetricsNodeModel(wal_only=True)
+    with pytest.raises(ValueError, match="WAL-only"):
+        MetricsNodeModel(wal_only=True, wal=b"", attributes={"extra": 1})
+
+
+@pytest.mark.parametrize("parent", ["METRICS", "__MOLREC_METRICS"])
+def test_metrics_root_alias_without_metadata(tmp_path: Path, parent: str) -> None:
+    codec = ZarrRecordCodec()
+    store = ZarrRecordStorage(tmp_path / "run.mrec")
+    codec.write(RecordModel(meta={}, status={"state": "running"}), store)
+    zarr.open_group(store.path / parent / "metrics.jsonl", mode="w")
+    assert not (store.path / parent / "zarr.json").exists()
+    archive = tmp_path / "run.mrec.zip"
+    pack(store.path, archive)
+    before = {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()}
+    for source in (store, PackedRecordStorage(archive)):
+        with pytest.raises(ValueError, match="reserved"):
+            codec.read(source)
+    with pytest.raises(ValueError, match="reserved"), codec.metrics_writer(store):
+        pytest.fail("opened a record with a metrics root alias")
+    assert {p: p.read_bytes() for p in store.path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"Metrics\metrics.jsonl\child",
+        r"\__molrec_metrics\metrics\metrics.jsonl",
+        r"\\__MOLREC_METRICS\next.partial\metrics.jsonl",
+    ],
+)
+def test_root_alias_cannot_create_a_wal_node(tmp_path: Path, name: str) -> None:
+    codec = ZarrRecordCodec()
+    storage = ZarrRecordStorage(tmp_path / "run.mrec")
+    original = RecordModel(meta={}, status={"state": "running"}, metrics={"wal": b""})
+    codec.write(original, storage)
+    replacement = RecordModel(meta={}, status={"state": "running"})
+    replacement.model_extra[name] = NodeModel()
+    with pytest.raises(ValueError, match="reserved"):
+        codec.write(replacement, storage)
+    assert codec.read(storage) == original
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("history", ["golden", "extended", "empty", "absent", "no-metrics"])
+def test_record_copies_plain_wal(tmp_path: Path, packed: bool, history: str) -> None:
+    from scripts.pin_metrics_catalog import pin
+    from scripts.pin_metrics_events import GOLDEN
+
+    golden = GOLDEN.read_bytes()
+    expected = pin()
+    catalog = expected["catalog"]
+    assert len(golden) == 233 and golden.count(b"\n") == 3 and golden.endswith(b"\n")
+    assert hashlib.sha256(golden).hexdigest() == (
+        "2c17c0390c815fab06622e47cd32196cbb53a86938f530c17a43f78d84d4db9c"
+    )
+    assert catalog["wal"] == {"lines": 3, "bytes": 233}
+    wal = golden
+    if history == "extended":
+        prefix = golden + (
+            b'{"t":"scalar","k":"train/loss","s":2,"w":"2026-08-04T00:00:02+00:00",'
+            b'"v":0.250,"tags":{"split":"a"}}\n'
+            b'{"t":"note","k":"review","w":"2026-08-04T00:00:03Z","v":{"ok":true}}\n'
+        )
+        catalog["wal"] = {"lines": prefix.count(b"\n"), "bytes": len(prefix)}
+        wal = prefix + b'{"t":"scalar","k":"train/loss","s":3,"w":"2026-08-04T00:00:04Z","v":0.2}\n'
+    elif history != "golden":
+        del catalog["wal"]
+        wal = b"" if history == "empty" else None
+
+    groups = {
+        name: NodeModel(
+            arrays={
+                key: _metric_array(dtype, columns[name])
+                for key, columns in expected["columns"].items()
+            }
+        )
+        for name, dtype in [("series", "f64"), ("steps", "i64"), ("wall_time", "string")]
+    }
+    record = RecordModel(
+        meta=MetaModel(modules={"note": {}, "training": {}}),
+        status=StatusModel(state="running"),
+        method=MethodModel(
+            type="training", description="fit", engine={"name": "trainer", "version": "1"}
+        ),
+        metrics=None if history == "no-metrics" else NodeModel(attributes=catalog, groups=groups),
+    )
+    codec = ZarrRecordCodec()
+    source = ZarrRecordStorage(tmp_path / "source.mrec")
+    codec.write(record, source)
+    if wal is not None:
+        (source.path / "metrics/metrics.jsonl").write_bytes(wal)
+    if packed:
+        archive = tmp_path / "source.mrec.zip"
+        pack(source.path, archive)
+        source = PackedRecordStorage(archive)
+        with pytest.raises(ValueError, match="read-only"):
+            codec.write(record, source)
+
+    target = ZarrRecordStorage(tmp_path / "copy.mrec")
+    copied = codec.read(source)
+    codec.write(copied, target)
+    metrics = target.path / "metrics"
+    plain = metrics / "metrics.jsonl"
+    if wal is None:
+        assert not plain.exists()
+    else:
+        assert plain.read_bytes() == wal
+    assert not (plain / "zarr.json").exists()
+    assert not (metrics / "index.json").exists()
+    if record.metrics is None:
+        assert not metrics.exists()
+    else:
+        assert record.metrics.wal is None
+        assert record.metrics.groups == groups
+        assert record.metrics.attributes == catalog
+        assert copied.metrics.wal == wal
+        record = record.model_copy(
+            update={"metrics": record.metrics.model_copy(update={"wal": wal})}
+        )
+    assert not diff(record, copied)
+    stored, view = codec.read(target, reconciled=True)
+    assert not diff(record, stored)
+    if history == "extended":
+        assert [event.value for event in view.series["train/loss"]] == [0.5, 0.25, 0.2]
+        assert view.series["train/loss"][1].tags == {"split": "a"}
+        assert view.series["review"][0].value == {"ok": True}
+
+
 class TestPublishing:
     """A one-shot write builds beside the record and renames it into place
     (``docs/spec/chunking.md``, publishing): the ``*.mrec`` name never holds a
@@ -553,6 +786,27 @@ class TestPublishing:
         assert back.frame.blocks["atoms"].columns["x"].values.tolist() == [1.0]
         assert back.trajectory is not None
         assert [entry.name for entry in tmp_path.iterdir()] == ["run.mrec"]
+
+    def test_failed_wal_write_leaves_the_previous_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = ZarrRecordStorage(tmp_path / "run.mrec")
+        codec = ZarrRecordCodec()
+        original = self._record(1.0)
+        codec.write(original, storage)
+        store_set = zarr.storage.StorePath.set
+
+        async def fail_wal(path, value):
+            if path.path == "metrics/metrics.jsonl":
+                raise OSError("disk full")
+            await store_set(path, value)
+
+        monkeypatch.setattr(zarr.storage.StorePath, "set", fail_wal)
+        updated = self._record(2.0).model_copy(update={"metrics": MetricsNodeModel(wal=b"")})
+        with pytest.raises(OSError, match="disk full"):
+            codec.write(updated, storage)
+        assert codec.read(storage) == original
+        assert list(tmp_path.iterdir()) == [storage.path]
 
     def test_a_failed_first_write_publishes_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -618,8 +872,6 @@ class TestColumnUnit:
 def test_reconciled_directory_and_packed_metrics(tmp_path, closed):
     from scripts.pin_metrics_events import GOLDEN
 
-    from molrec.core.bindings.zarr import PackedRecordStorage, pack
-
     storage = ZarrRecordStorage(tmp_path / "run.mrec")
     codec = ZarrRecordCodec()
     codec.write(TestPublishing._record(1.0), storage)
@@ -643,7 +895,9 @@ def test_reconciled_directory_and_packed_metrics(tmp_path, closed):
     for source in (storage, packed):
         default = codec.read(source)
         assert isinstance(default, RecordModel)
-        assert (default.metrics is not None) == closed
+        assert default.metrics.wal == raw
+        assert default.metrics.wal_only == (not closed)
+        assert ("metrics" in source.root(mode="r")) == closed
         stored, view = codec.read(source, reconciled=True)
         assert stored == default
         assert stored.trajectory is not None
