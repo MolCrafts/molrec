@@ -203,7 +203,9 @@ def test_deep_custom_json_round_trip():
     assert MetricEvent.model_validate_json(raw).model_dump(exclude_unset=True) == fields
 
 
-@pytest.mark.parametrize("depth,large", [(254, False), (0, True), (254, True)])
+@pytest.mark.parametrize(
+    "depth,large", [(254, False), (0, True), (254, True), (255, False), (600, True)]
+)
 def test_custom_json_snapshot_round_trip(depth, large):
     integer = 10**4300 if large else 1
     value = integer
@@ -232,3 +234,45 @@ def test_leap_second_ingestion():
     stamp = "2016-12-31T23:59:60Z"
     series.add(ONE | {"wall_time": stamp})
     assert series["train/loss"][0].wall_time == stamp
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_overwritten_nonfinite_token(token):
+    raw = '{"value":' + token + "," + json.dumps(ONE)[1:]
+    with pytest.raises(ValidationError, match="Invalid JSON"):
+        MetricEvent.model_validate_json(raw)
+
+
+@pytest.mark.parametrize("field", ["tags", "value"])
+@pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan])
+def test_mutated_json_rejected(field, bad):
+    event = MetricEvent(**(ONE | {"type": "custom", field: {"nested": [1]}}))
+    getattr(event, field)["nested"].append(bad)
+    with pytest.raises(ValueError):
+        event.model_dump_json(exclude_unset=True)
+    with pytest.raises(ValueError):
+        MetricSeries().add(event)
+
+
+def test_mutated_tags_rejected_during_deep_serialization():
+    value = 1
+    for _ in range(300):
+        value = {"child": value}
+    event = MetricEvent(**(ONE | {"type": "custom", "value": value, "tags": {}}))
+    event.tags["loss"] = math.inf
+    with pytest.raises(ValueError):
+        event.model_dump_json(exclude_unset=True)
+
+
+def test_mutated_scalar_tags_rejected():
+    event = MetricEvent(**(ONE | {"tags": {}}))
+    event.tags["loss"] = math.inf
+    with pytest.raises(ValueError):
+        event.model_dump_json(exclude_unset=True)
+
+
+def test_cyclic_payload_rejected():
+    cycle = []
+    cycle.append(cycle)
+    with pytest.raises(ValueError):
+        MetricEvent(**(ONE | {"type": "custom", "value": cycle}))
