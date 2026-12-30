@@ -1,12 +1,12 @@
 """Live metrics JSONL for records and hosts (docs/spec/metrics-wal.md)."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Self
 
-from pydantic import ConfigDict, field_validator
+from pydantic import ConfigDict
 
 from molrec.core.model import MetaModel
 from molrec.metrics import MetricEvent, MetricSeries
@@ -14,25 +14,28 @@ from molrec.metrics import MetricEvent, MetricSeries
 _KEYS = {"type": "t", "key": "k", "step": "s", "wall_time": "w", "value": "v", "tags": "tags"}
 
 
-# Leave headroom for JSON decoding and recursive copies during replay.
-_MAX_NESTING = 768
-
-
 class _CompactEvent(MetricEvent):
     model_config = ConfigDict(alias_generator=_KEYS.__getitem__)
 
-    @field_validator("value", "tags")
-    @classmethod
-    def _nesting(cls, value):
-        if isinstance(value, (dict, list)):
-            pending = [(value, 1)]
-            while pending:
-                container, depth = pending.pop()
-                if depth > _MAX_NESTING:
-                    raise ValueError(f"metrics WAL nesting exceeds {_MAX_NESTING}")
-                items = container.values() if isinstance(container, dict) else container
-                pending.extend((v, depth + 1) for v in items if isinstance(v, (dict, list)))
-        return value
+
+def _scan(
+    lines: Iterable[bytes], series: MetricSeries, source: Path | str
+) -> Iterator[tuple[int, int, dict[str, object] | None]]:
+    end = 0
+    for number, raw in enumerate(lines, 1):
+        if not raw.endswith(b"\n"):
+            break
+        end += len(raw)
+        fields = None
+        try:
+            line = raw.decode("utf-8")
+            if line.strip(" \t\r\n"):
+                compact = _CompactEvent.model_validate_json(line)
+                fields = compact.model_dump(exclude_unset=True)
+                series.add(fields)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f"{source}: line {number}: {exc}") from exc
+        yield number, end, fields
 
 
 @dataclass(frozen=True)
@@ -65,18 +68,23 @@ class WalWriter:
         self._handle = handle
         self._series = series
 
+    def _prepare(self, data: MetricEvent | dict[str, object]) -> bytes:
+        fields = MetricEvent.model_validate(data).model_dump(exclude_unset=True)
+        compact = _CompactEvent.model_validate({_KEYS[k]: v for k, v in fields.items()})
+        raw = (compact.model_dump_json(by_alias=True, exclude_unset=True) + "\n").encode()
+        # Replay only the candidate. Encoding can succeed even when decoding
+        # runs out of stack. The scanner updates the series after validation.
+        next(_scan((raw,), self._series, "metrics append"))
+        return raw
+
     def append(self, data: MetricEvent | dict[str, object]) -> None:
         """Validate a logical event and flush one compact UTF-8 line for live readers."""
         if self._handle.closed:
             raise ValueError("closed metrics writer")
         try:
-            event = MetricEvent.model_validate(data)
-            fields = event.model_dump(exclude_unset=True)
-            compact = _CompactEvent.model_validate({_KEYS[k]: v for k, v in fields.items()})
-            raw = (compact.model_dump_json(by_alias=True, exclude_unset=True) + "\n").encode()
+            raw = self._prepare(data)
         except RecursionError as exc:
             raise ValueError("excessive metrics WAL nesting") from exc
-        self._series.add(fields)
         try:
             if self._handle.write(raw) != len(raw):
                 raise OSError("short metrics WAL write")
@@ -117,31 +125,12 @@ class MetricWal:
             return WalRead(False, (), (), (), series)
         with handle:
             ends, numbers, events = [], [], []
-            for number, end, fields in self._scan(handle, series):
+            for number, end, fields in _scan(handle, series, self.path):
                 ends.append(end)
                 if fields is not None:
                     numbers.append(number)
                     events.append(MetricEvent.model_validate(fields))
             return WalRead(True, tuple(ends), tuple(numbers), tuple(events), series)
-
-    def _scan(
-        self, handle: BinaryIO, series: MetricSeries
-    ) -> Iterator[tuple[int, int, dict[str, object] | None]]:
-        end = 0
-        for number, raw in enumerate(handle, 1):
-            if not raw.endswith(b"\n"):
-                break
-            end += len(raw)
-            fields = None
-            try:
-                line = raw.decode("utf-8")
-                if line.strip(" \t\r\n"):
-                    compact = _CompactEvent.model_validate_json(line)
-                    fields = compact.model_dump(exclude_unset=True)
-                    series.add(fields)
-            except (ValueError, RecursionError) as exc:
-                raise ValueError(f"{self.path}: line {number}: {exc}") from exc
-            yield number, end, fields
 
     @contextmanager
     def writer(self) -> Iterator[WalWriter]:
@@ -151,7 +140,7 @@ class MetricWal:
             handle.seek(0)
             series = MetricSeries(meta=self.meta, writer=True)
             end = 0
-            for _, boundary, _ in self._scan(handle, series):
+            for _, boundary, _ in _scan(handle, series, self.path):
                 end = boundary
             if handle.seek(0, 2) != end:
                 handle.truncate(end)

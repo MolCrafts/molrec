@@ -2,6 +2,7 @@
 
 import json
 import math
+from unittest.mock import patch
 
 import pytest
 from scripts.pin_metrics_wal import pin
@@ -211,42 +212,64 @@ def test_exact_custom_bytes(tmp_path, depth):
     assert restored.value == restored.tags["一"] == value
 
 
+@pytest.fixture(params=["record", "host"])
+def nested_wal(tmp_path, request):
+    if request.param == "record":
+        return MetricWal.record(tmp_path, meta=MetaModel(modules={"custom": {}}))
+    return MetricWal.host(tmp_path)
+
+
 @pytest.mark.parametrize("field", ["value", "tags"])
-def test_nesting_limit(tmp_path, field):
-    wal = MetricWal.host(tmp_path)
-    event = APPEND | dict(type="custom", value=0)
+@pytest.mark.parametrize("depth", [769, 900, 994, 1500])
+def test_nested_append(nested_wal, field, depth):
+    wal = nested_wal
     payload = 0
+    for _ in range(depth):
+        payload = {"x": payload}
+    event = APPEND | {"type": "custom", "value": 0, field: payload}
     with wal.writer() as writer:
         writer.append(ONE)
-        for depth in range(1, 995):
-            payload = {"x": payload}
-            if depth == 768:
-                boundary = event | {field: payload}
-            elif depth in (769, 994):
-                with pytest.raises(ValueError, match="nesting"):
-                    writer.append(event | {field: payload})
-                assert wal.path.read_bytes() == GOLDEN[:78]
-        # A rejected event must not reserve its key for a custom type.
-        writer.append(boundary | {"key": "A"})
-        writer.append(APPEND)
+        try:
+            writer.append(event)
+        except ValueError:
+            # Near the runtime recursion limit, rejection must leave the key free.
+            if depth <= 900:
+                raise
+            assert wal.path.read_bytes() == GOLDEN[:78]
+            writer.append(APPEND)
+            assert wal.path.read_bytes() == GOLDEN[:78] + PIN["append"].encode()
+            return
     with wal.writer() as writer:
         writer.append(TWO)
-    restored = getattr(wal.read().series["A"][0], field)
-    for _ in range(768):
-        restored = restored["x"]
-    assert restored == 0
+    log = wal.read()
+    assert log.lines == 3
+    for point in (log.events[1], log.series["é"][0]):
+        restored = getattr(point, field)
+        for _ in range(depth):
+            restored = restored["x"]
+        assert restored == 0
 
 
-@pytest.mark.parametrize("depth", [769, 994, 1500])
-def test_excessive_nesting_in_history(tmp_path, depth):
-    wal = MetricWal.host(tmp_path)
+def test_decoder_failure_before_append(nested_wal):
+    wal = nested_wal
+    with wal.writer() as writer:
+        writer.append(ONE)
+        with patch("json.loads", side_effect=RecursionError), pytest.raises(ValueError):
+            writer.append(APPEND | {"type": "custom"})
+        assert wal.path.read_bytes() == GOLDEN[:78]
+        writer.append(APPEND)
+    assert wal.path.read_bytes() == GOLDEN[:78] + PIN["append"].encode()
+
+
+def test_excessive_nesting_in_history(nested_wal):
+    wal = nested_wal
     wal.path.parent.mkdir()
     line = GOLDEN[:78].replace(b'"scalar"', b'"custom"').replace(b"train/loss", b"other")
-    raw = GOLDEN + line.replace(b"0.5", b"[" * depth + b"0" + b"]" * depth) + b"torn"
+    raw = GOLDEN + line.replace(b"0.5", b"[" * 1500 + b"0" + b"]" * 1500) + b"torn"
     wal.path.write_bytes(raw)
-    with pytest.raises(ValueError, match="metrics.mlp.jsonl: line 4"):
+    with pytest.raises(ValueError, match="line 4"):
         wal.read()
-    with pytest.raises(ValueError, match="metrics.mlp.jsonl: line 4"), wal.writer():
+    with pytest.raises(ValueError, match="line 4"), wal.writer():
         pytest.fail("opened excessively nested history")
     assert wal.path.read_bytes() == raw
 

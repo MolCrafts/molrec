@@ -881,10 +881,11 @@ and removes any unterminated suffix. Each append flushes a compact UTF-8
 line for live readers. Reopen after an I/O failure. Both operations raise
 `ValueError` for corrupt complete lines. A reader ignores an unterminated
 suffix and returns empty history with `exists=False` for a missing file.
-Only spaces, tabs, CR and LF count as blank lines. The Python WAL codec
-accepts up to 768 nested JSON arrays or objects in each of `value` and
-`tags`, counting the outermost container of each field. It rejects deeper
-events before appending them and reports the file and line on replay.
+Only spaces, tabs, CR and LF count as blank lines.
+The writer checks that it can replay each encoded line before appending it.
+If nested values or tags exhaust Python's recursion limit, validation raises
+`ValueError` and the append leaves the file and series unchanged. If replay
+fails on opening a writer, even the unterminated suffix stays intact.
 
 `line_ends` gives cumulative byte counts through each LF, including blank
 lines. `event_lines` gives the one-based line numbers of the events.
