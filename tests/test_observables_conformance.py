@@ -8,13 +8,18 @@ an implementation by the draft.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 import zarr
+from pydantic import ValidationError
 
 import molrec
 from molrec.observables.bindings.zarr import ZarrObservablesCodec, ZarrObservableStorage
+from molrec.observables.model import ObservableMetaModel, ObservableModel, ObservablesModel
 
 
 class CodecAdapter(molrec.observables.adapter.ObservableAdapter):
@@ -81,6 +86,30 @@ def _run(adapter: molrec.observables.adapter.ObservableAdapter) -> molrec.report
 def test_the_official_codec_passes_its_own_suite() -> None:
     report = _run(CodecAdapter())
     assert report.ok, report.table()
+    passed = {r.case_id for r in report.results if r.direction == "read" and r.status == "pass"}
+    assert passed >= {
+        f"reject-time-dependent-{label}"
+        for label in ("zero", "one", "string-false", "string-true", "null", "missing")
+    }
+
+
+def test_integer_time_flags_are_caught() -> None:
+    class IntegerFlags(CodecAdapter):
+        def read(self, storage: ZarrObservableStorage) -> Any:
+            model = super().read(storage)
+            for name, observable in model.observables.items():
+                flag = int(observable.meta.time_dependent)
+                meta = observable.meta.model_copy(update={"time_dependent": flag})
+                model.observables[name] = observable.model_copy(update={"meta": meta})
+            return model
+
+    failures = _run(IntegerFlags()).failures
+    assert any(
+        v.kind == "wrong_type" and v.path.endswith("time_dependent")
+        for result in failures
+        if result.case_id == "scalar-and-vector"
+        for v in result.violations
+    )
 
 
 def test_dropping_unknown_keys_is_caught() -> None:
@@ -106,6 +135,63 @@ def test_a_default_run_never_judges_by_the_draft() -> None:
     report = molrec.suite.ConformanceSuite(implementation).run()
     assert {r.module for r in report.results} >= {"observables"}
     assert not any(r.module.startswith("draft/") for r in report.results)
+
+
+@pytest.fixture
+def observable_meta() -> dict:
+    path = Path(__file__).resolve().parents[1] / "fixtures/schema/observables/observable-meta"
+    meta = json.loads((path / "valid-unknown-kind.json").read_text(encoding="utf-8"))
+    assert meta.pop("time_dependent") is False
+    return meta
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_time_dependent_preserves_boolean_identity(observable_meta, flag, tmp_path) -> None:
+    doc = observable_meta | {"time_dependent": flag}
+    meta = ObservableMetaModel.model_validate(doc)
+    assert meta.time_dependent is flag
+    assert ObservableMetaModel.model_validate_json(json.dumps(doc)).time_dependent is flag
+
+    storage = ZarrObservableStorage(tmp_path / "o.mrec")
+    codec = ZarrObservablesCodec()
+    data = molrec.core.model.ArrayModel(dtype="f64", shape=(2,), values=np.array([1.0, 2.0]))
+    section = ObservablesModel(observables={"ir": ObservableModel(meta=meta, data=data)})
+    codec.write(section, storage)
+    assert storage.root(mode="r")["observables/meta/ir"].attrs["time_dependent"] is flag
+    assert codec.read(storage).observables["ir"].meta.time_dependent is flag
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"time_dependent": x} for x in (0, 1, "false", "true", None)] + [{}],
+    ids=["zero", "one", "string-false", "string-true", "null", "missing"],
+)
+@pytest.mark.parametrize("source", ["python", "json", "zarr"])
+def test_time_dependent_requires_a_boolean(observable_meta, patch, source, tmp_path) -> None:
+    doc = observable_meta | patch
+    if source == "zarr":
+        storage = ZarrObservableStorage(tmp_path / "o.mrec")
+        root = storage.root(mode="w")
+        root.create_group("meta")
+        group = root.create_group("observables")
+        group.create_group("meta/ir", attributes=doc)
+        group.create_array("ir", data=np.array([1.0, 2.0]))
+
+    with pytest.raises(ValidationError) as exc:
+        if source == "python":
+            ObservableMetaModel.model_validate(doc)
+        elif source == "json":
+            ObservableMetaModel.model_validate_json(json.dumps(doc))
+        else:
+            ZarrObservablesCodec().read(storage)
+    assert [error["loc"] for error in exc.value.errors()] == [("time_dependent",)]
+
+
+def test_time_dependent_requires_a_leading_axis() -> None:
+    meta = ObservableMetaModel(kind="scalar", description="energy", time_dependent=True)
+    data = molrec.core.model.ArrayModel(dtype="f64", shape=(), values=np.array(-1.5))
+    with pytest.raises(ValidationError, match="leading axis"):
+        ObservableModel(meta=meta, data=data)
 
 
 def test_the_layout_is_meta_beside_data(tmp_path) -> None:
