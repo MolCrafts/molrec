@@ -126,6 +126,9 @@ def encode_frame(
 ) -> bytes:
     """One frame as ``magic | u32 header length | JSON header | pad | buffers``.
 
+    Boolean data and validity masks are written as 0 or 1, even when NumPy
+    stores true with a different nonzero byte. Input arrays are unchanged.
+
     Args:
         blocks: The blocks this value carries.
         meta: The meta document: already in its typed JSON forms (a
@@ -144,6 +147,10 @@ def encode_frame(
     header_blocks: dict[str, Any] = {}
     buffers: list[bytes] = []
     offset = 0
+
+    def bool_bytes(array: np.ndarray) -> bytes:
+        # A contiguous bool array can still contain noncanonical true bytes.
+        return array.astype(np.uint8).tobytes()
 
     def land(raw: bytes) -> int:
         """Append one buffer, padded to the next multiple of 8; its offset."""
@@ -172,9 +179,11 @@ def encode_frame(
                     else values,
                     dtype=np.dtype(NUMPY_DTYPE[column.dtype]).newbyteorder("<"),
                 )
-                entry["offset"] = land(array.tobytes())
+                entry["offset"] = land(
+                    bool_bytes(array) if column.dtype == "bool" else array.tobytes()
+                )
             if column.validity is not None:
-                entry["validity"] = land(np.ascontiguousarray(column.validity, "bool").tobytes())
+                entry["validity"] = land(bool_bytes(np.asarray(column.validity, dtype=bool)))
             if column.precision is not None:
                 entry["precision"] = column.precision
             if column.unit is not None:
@@ -229,6 +238,14 @@ def _buffer(
     begin = payload + at
     if begin + count * numpy_dtype.itemsize > len(view):
         raise ValueError("buffer runs past the value")
+    if dtype == "bool":
+        # Negative counts would make NumPy read through the end of the frame.
+        if count < 0:
+            raise ValueError("negative bool buffer length")
+        raw = np.frombuffer(view, dtype=np.uint8, count=count, offset=begin)
+        if raw.max(initial=0) > 1:
+            raise ValueError("bool bytes must be 0 or 1")
+        return raw.view(np.bool_).reshape(shape)
     return (
         np.frombuffer(view, dtype=numpy_dtype, count=count, offset=begin)
         .reshape(shape)
@@ -243,14 +260,16 @@ def decode_frame(value: bytes | memoryview) -> FrameBytes:
         ValueError: unknown magic, a dtype outside the closed set, or an
             invalid buffer. Numeric and validity offsets must be nonnegative
             integers divisible by eight, measured from the payload start.
-            The entire buffer must fit in the value.
+            The entire buffer must fit in the value. The LMDB reader accepts
+            only 0 and 1 in boolean data and validity masks, including masks
+            on string columns. Padding bytes are ignored.
 
     Example:
-        >>> flag = ColumnModel(dtype="i16", shape=(2,), values=np.array([3, 7], dtype="i2"))
+        >>> flag = ColumnModel(dtype="bool", shape=(2,), values=np.array([False, True]))
         >>> block = BlockModel(count=2, columns={"flag": flag})
         >>> value = encode_frame({"atoms": block}, {})
         >>> decode_frame(value).blocks["atoms"].columns["flag"].values.tolist()
-        [3, 7]
+        [False, True]
     """
     view = memoryview(value)
     if len(view) < _HEADER.size:

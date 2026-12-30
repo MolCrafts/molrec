@@ -2577,8 +2577,10 @@ def _break_first_frame(storage: Any) -> None:
         env.close()
 
 
-def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
-    """Change one system column offset, leaving the payload intact."""
+def _break_system_buffer(
+    storage: Any, *, field: str, at: int | float | None = None, bad_byte: int | None = None
+) -> None:
+    """Corrupt a system column's buffer offset or the first byte it points to."""
     from molrec.core.bindings.lmdb import _HEADER, ALIGN, SYSTEM_PREFIX, key
 
     system_key = key(SYSTEM_PREFIX, 0)
@@ -2587,10 +2589,17 @@ def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
         magic, length = _HEADER.unpack_from(value)
         end = _HEADER.size + length
         header = json.loads(value[_HEADER.size : end])
-        header["blocks"]["atoms"]["columns"]["flag"][field] = at
+        column = header["blocks"]["atoms"]["columns"]["flag"]
+        payload_start = end + (-end) % ALIGN
+        if bad_byte is not None:
+            raw = bytearray(value)
+            raw[payload_start + column[field]] = bad_byte
+            txn.put(system_key, bytes(raw))
+            return
+        column[field] = at
         text = json.dumps(header, separators=(",", ":")).encode()
         head = _HEADER.pack(magic, len(text)) + text
-        payload = value[end + (-end) % ALIGN :]
+        payload = value[payload_start:]
         txn.put(system_key, head + bytes(-len(head) % ALIGN) + payload)
 
 
@@ -3035,6 +3044,25 @@ class CollectionSuite(Suite):
                     exercises=f"refuse a {reason} byte displacement in {field}",
                     expect_violation="bad_offset",
                     backends=("lmdb",),
-                    tamper=partial(_break_buffer_offset, field=field, at=at),
+                    tamper=partial(_break_system_buffer, field=field, at=at),
                     model=collection,
+                )
+
+        for dtype, values, field in (
+            ("bool", [True, False], "offset"),
+            ("i32", [1, 0], "validity"),
+            ("string", ["A", "B"], "validity"),
+        ):
+            flag = _column(dtype, values, validity=[True, False])
+            system = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
+            for bad in (2, 255):
+                yield Case(
+                    id=f"reject-lmdb-{dtype}-{field}-byte-{bad}",
+                    exercises=f"refuse byte {bad} at the {field} of a {dtype} column",
+                    expect_violation="bad_bool_byte",
+                    backends=("lmdb",),
+                    tamper=partial(_break_system_buffer, field=field, bad_byte=bad),
+                    model=CollectionModel(
+                        meta=meta, records=[RecordModel(meta=MetaModel(), system=system)]
+                    ),
                 )
