@@ -2288,6 +2288,43 @@ class RecordSuite(Suite):
             ),
         )
 
+        docking = MethodModel(
+            type="docking",
+            description="score poses",
+            engine=EngineModel(name="dock"),
+            stages={"raw": {"type": "opaque"}},
+        )
+        screen = MethodModel(
+            type="workflow",
+            description="screen",
+            engine=EngineModel(name="molpy"),
+            order=["dock"],
+            stages={"dock": docking},
+        )
+        pipeline = MethodModel(
+            type="workflow",
+            description="run screen",
+            engine=EngineModel(name="molpy"),
+            order=["screen"],
+            stages={"screen": screen},
+        )
+        running = StatusModel(state="running")
+        yield Case(
+            id="method-declared-module",
+            exercises="a declared custom stage keeps its own opaque stages key",
+            model=RecordModel(meta={"modules": {"docking": {}}}, status=running, method=pipeline),
+        )
+        for location, method, metadata in (
+            ("root", docking, meta),
+            ("nested", pipeline, MetaModel(modules={"qm": {}})),
+        ):
+            yield Case(
+                id=f"reject-method-undeclared-{location}",
+                exercises="a custom method requires a module with the same name at any depth",
+                expect_violation="undeclared_module",
+                model=RecordModel.model_construct(meta=metadata, status=running, method=method),
+            )
+
         loss = safe_name("train/loss")
         yield Case(
             id="metrics-series",

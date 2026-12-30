@@ -32,7 +32,10 @@ NESTED = WORKFLOW | {
     "order": ["z", "a"],
     "stages": {"a": BASE, "z": BASE | {"type": "ml", "order": None, "stages": 0.125}},
 }
-METHODS = [BASE | keys for keys in PRODUCER_KEYS] + [NESTED]
+METHODS = [BASE | keys for keys in PRODUCER_KEYS] + [
+    NESTED,
+    BASE | {"type": "electronic_structure"},
+]
 
 
 @pytest.mark.parametrize("source", METHODS)
@@ -119,3 +122,41 @@ def test_nested_workflow_order_must_match_stage_ids(order: list[str]) -> None:
     child = WORKFLOW | {"order": order, "stages": {"a": BASE}}
     with pytest.raises(ValidationError, match="disagree"):
         MethodModel.model_validate(WORKFLOW | {"order": ["run"], "stages": {"run": child}})
+
+
+# docs/spec/method.md permits custom types only under their exact meta.modules key.
+DOCKING = BASE | {
+    "type": "docking",
+    "order": None,
+    "stages": {"opaque": BASE | {"type": "undeclared"}},
+    "scores": [True, 0, 1.25],
+}
+SCREEN = WORKFLOW | {"order": ["dock"], "stages": {"dock": DOCKING}}
+PIPELINE = WORKFLOW | {
+    "order": ["prepare", "screen"],
+    "stages": {"prepare": BASE, "screen": SCREEN},
+}
+
+
+@pytest.mark.parametrize("source", [DOCKING, PIPELINE], ids=["root", "nested"])
+@pytest.mark.parametrize("meta", [{}, {"modules": {"Docking": {}}}], ids=["absent", "wrong-name"])
+def test_custom_method_requires_its_module(source: dict, meta: dict, tmp_path: Path) -> None:
+    method = MethodModel.model_validate(source)
+    record = {"meta": meta, "method": method, "status": {"state": "running"}}
+    with pytest.raises(ValidationError, match="docking"):
+        RecordModel.model_validate(record)
+
+    declared = {"modules": {"docking": {"score": "affinity"}}}
+    valid = RecordModel.model_validate(record | {"meta": declared})
+    storage = ZarrRecordStorage(tmp_path / "record.mrec")
+    codec = ZarrRecordCodec()
+    codec.write(valid, storage)
+    restored = codec.read(storage)
+    assert document(restored.meta) == declared
+    assert json.dumps(document(restored.method), sort_keys=True) == json.dumps(
+        source, sort_keys=True
+    )
+
+    storage.root(mode="r+")["meta"].attrs.put(meta)
+    with pytest.raises(ValidationError, match="docking"):
+        codec.read(storage)

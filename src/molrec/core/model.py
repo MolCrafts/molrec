@@ -1823,6 +1823,7 @@ class StatusModel(DocumentModel):
 
 #: The ``method.type`` whose document is a list of stages.
 WORKFLOW_METHOD = "workflow"
+_STANDARD_METHODS = frozenset({"classical", "ml", "electronic_structure", WORKFLOW_METHOD})
 
 
 class EngineModel(DocumentModel):
@@ -2458,6 +2459,20 @@ class RecordModel(BaseModel):
     record is conforming and a reader must not require a frame beside it,
     because frames may embed full blocks including topology.
 
+    For each custom method type, including nested workflow stages, declare
+    the exact type name in ``meta.modules``. Record validation and Zarr reads
+    enforce this rule. A standalone :class:`MethodModel` has no record metadata
+    and preserves custom fields without interpreting them.
+
+    >>> from molrec.core.model import RecordModel
+    >>> record = RecordModel.model_validate({
+    ...     "meta": {"modules": {"docking": {}}},
+    ...     "status": {"state": "running"},
+    ...     "method": {"type": "docking", "description": "screen", "engine": {"name": "dock"}},
+    ... })
+    >>> record.method.type
+    'docking'
+
     ``observables`` is the section
     (:class:`molrec.observables.model.ObservablesModel`). ``metrics``
     -- the catalog document, the dense series and the live WAL of
@@ -2486,6 +2501,22 @@ class RecordModel(BaseModel):
     method: MethodModel | None = None
     metrics: NodeModel | None = None
     observables: _observables.ObservablesModel | None = None
+
+    @model_validator(mode="after")
+    def _custom_methods_are_declared(self) -> RecordModel:
+        if self.method is None:
+            return self
+        modules = self.meta.modules or {}
+        pending = [self.method]
+        while pending:
+            method = pending.pop()
+            if method.type == WORKFLOW_METHOD:
+                pending.extend(method.stages.values())
+            elif method.type not in _STANDARD_METHODS and method.type not in modules:
+                raise ValueError(
+                    f"custom method {method.type!r} requires meta.modules.{method.type}"
+                )
+        return self
 
     @model_validator(mode="after")
     def _unknown_sections_are_subtrees(self) -> RecordModel:
