@@ -17,6 +17,8 @@ import pytest
 
 from molrec.core.bindings.lmdb import (
     FRAME_PREFIX,
+    INDEX_BLOCK,
+    INDEX_KEY,
     META_KEY,
     LmdbCollectionCodec,
     LmdbCollectionStorage,
@@ -69,7 +71,98 @@ def _collection() -> CollectionModel:
     )
 
 
+# Offline pin from docs/spec/lmdb.md §index, in record order for a three-frame
+# trajectory, a system alone, and an empty trajectory. Run this file to emit it.
+_INDEX_PIN = {
+    "first_frame": ("u64", [0, 3, 3]),
+    "n_frames": ("u64", [3, 0, 0]),
+    "n_atoms": ("u64", [2, 4, 0]),
+    "has_trajectory": ("bool", [True, False, True]),
+}
+
+if __name__ == "__main__":
+    print(json.dumps(_INDEX_PIN))
+
+
 class TestLmdbCollectionCodec:
+    @pytest.mark.parametrize("size", [0, 3])
+    def test_index_columns(self, tmp_path, size):
+        source = _collection()
+        records = [
+            source.records[0],
+            RecordModel(meta=MetaModel(), system=FrameModel(blocks={"atoms": BlockModel(count=4)})),
+            RecordModel(
+                meta=MetaModel(),
+                trajectory=TrajectoryModel(
+                    frames=[], step=[], meta=source.records[0].trajectory.meta
+                ),
+            ),
+        ]
+        codes = _column("u64", [7, 8, 9][:size])
+        model = CollectionModel(
+            meta=source.meta,
+            records=records[:size],
+            index=BlockModel(count=size, columns={"code": codes}),
+        )
+        storage = LmdbCollectionStorage(tmp_path / "index.mrec.lmdb")
+        codec = LmdbCollectionCodec()
+        codec.write(model, storage)
+        with storage.open() as env, env.begin() as txn:
+            index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+        for name, (dtype, values) in _INDEX_PIN.items():
+            column = index.columns[name]
+            assert column.dtype == dtype
+            assert column.shape == (size,)
+            assert column.values.tolist() == values[:size]
+
+        back = codec.read(storage)
+        assert set(back.index.columns) == {"code"}
+        np.testing.assert_array_equal(back.index.columns["code"].values, codes.values, strict=True)
+        lengths = [None if r.trajectory is None else len(r.trajectory.frames) for r in back.records]
+        assert lengths == [3, None, 0][:size]
+
+    def test_index_refusal_cases(self):
+        from molrec.core.suite import CollectionSuite
+
+        ids = {
+            case.id
+            for case in CollectionSuite().cases()
+            if case.backends == ("lmdb",) and case.rejects_on == "read" and case.expect_violation
+        }
+        assert {
+            f"reject-lmdb-index-{name}-{defect}"
+            for name in _INDEX_PIN
+            for defect in ("missing", "dtype", "vector", "null")
+        } <= ids
+
+    @pytest.mark.parametrize("field", ["n_records", "n_frames"])
+    def test_index_counts_must_match_meta_exactly(self, tmp_path, field):
+        storage = LmdbCollectionStorage(tmp_path / "counts.mrec.lmdb")
+        codec = LmdbCollectionCodec()
+        codec.write(_collection(), storage)
+        with storage.open(write=True) as env, env.begin(write=True) as txn:
+            meta = json.loads(txn.get(META_KEY))
+            meta[field] += 0.5
+            txn.put(META_KEY, json.dumps(meta).encode())
+        with pytest.raises(ValueError, match=field):
+            codec.read(storage)
+
+    def test_total_frames_cannot_wrap_to_zero(self, tmp_path):
+        source = _collection()
+        record = RecordModel(
+            meta=MetaModel(), system=FrameModel(blocks={"atoms": BlockModel(count=1)})
+        )
+        storage = LmdbCollectionStorage(tmp_path / "overflow.mrec.lmdb")
+        codec = LmdbCollectionCodec()
+        codec.write(CollectionModel(meta=source.meta, records=[record, record]), storage)
+        with storage.open(write=True) as env, env.begin(write=True) as txn:
+            index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+            index.columns["first_frame"] = _column("u64", [0, 2**64 - 1])
+            index.columns["n_frames"] = _column("u64", [2**64 - 1, 1])
+            txn.put(INDEX_KEY, encode_frame({INDEX_BLOCK: index}, {}))
+        with pytest.raises(ValueError, match=f"index has {2**64} frames"):
+            codec.read(storage)
+
     def test_an_unchanged_block_is_written_once(self, tmp_path):
         storage = LmdbCollectionStorage(tmp_path / "c.mrec.lmdb")
         LmdbCollectionCodec().write(_collection(), storage)
@@ -126,8 +219,6 @@ class TestFrameBytes:
 
 
 def test_n_atoms_is_the_system_count_even_when_zero(tmp_path):
-    from molrec.core.bindings.lmdb import INDEX_BLOCK, INDEX_KEY
-
     empty_atoms = FrameModel(blocks={"atoms": BlockModel(count=0)})
     collection = CollectionModel(
         meta=CollectionMetaModel(units={"length": "angstrom", "energy": "kcal/mol"}),

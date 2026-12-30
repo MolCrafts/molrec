@@ -79,6 +79,9 @@ INDEX_KEY = b"index"
 #: force-field document and whose blocks are its style tables.
 FF_KEY = b"ff"
 INDEX_BLOCK = "records"
+_INDEX_DTYPES = {
+    name: "bool" if name == "has_trajectory" else "u64" for name in RESERVED_INDEX_COLUMNS
+}
 RECORD_META_PREFIX = b"r"
 SYSTEM_PREFIX = b"s"
 FRAME_PREFIX = b"f"
@@ -422,12 +425,9 @@ class LmdbCollectionCodec(Codec):
                     derived["has_trajectory"].append(int(record.trajectory is not None))
                 columns = dict(model.index.columns)
                 for name, values in derived.items():
-                    array = np.asarray(values, dtype="uint64").reshape(len(model.records))
-                    if name == "has_trajectory":
-                        array = array.astype("bool")
-                        columns[name] = ColumnModel(dtype="bool", shape=array.shape, values=array)
-                    else:
-                        columns[name] = ColumnModel(dtype="u64", shape=array.shape, values=array)
+                    dtype = _INDEX_DTYPES[name]
+                    array = np.asarray(values, dtype=NUMPY_DTYPE[dtype])
+                    columns[name] = ColumnModel(dtype=dtype, shape=array.shape, values=array)
                 txn.put(
                     INDEX_KEY,
                     encode_frame(
@@ -489,6 +489,28 @@ class LmdbCollectionCodec(Codec):
     def read(
         self, storage: LmdbCollectionStorage, *, bare_trajectory: bool = False
     ) -> CollectionModel:
+        """Read a committed LMDB collection and return its user index columns.
+
+        The records index must supply one non-null scalar per record for
+        ``first_frame``, ``n_frames``, ``n_atoms`` (all u64) and ``has_trajectory``
+        (bool). The flag distinguishes a zero-frame trajectory from no
+        trajectory. Even an empty collection needs all four columns.
+
+        Raises:
+            ValueError: A required column is missing or malformed, the frame
+                offsets break the prefix sum, or the integer counts in
+                ``meta`` disagree with the index.
+
+        Example:
+            >>> from tempfile import TemporaryDirectory
+            >>> meta = CollectionMetaModel(units={"length": "angstrom"})
+            >>> codec = LmdbCollectionCodec()
+            >>> with TemporaryDirectory() as directory:
+            ...     storage = LmdbCollectionStorage(Path(directory) / "empty.mrec.lmdb")
+            ...     codec.write(CollectionModel(meta=meta, records=[]), storage)
+            ...     codec.read(storage).index.count
+            0
+        """
         env = storage.open()
         try:
             with env.begin() as txn:
@@ -502,20 +524,37 @@ class LmdbCollectionCodec(Codec):
                     )
                 schema = SequenceSchemaModel.model_validate(meta["sequence_schema"])
                 index = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
-                n_records, total = int(meta["n_records"]), int(meta["n_frames"])
-                first = index.columns["first_frame"].values.astype(int)
-                counts = index.columns["n_frames"].values.astype(int)
+                for field in ("n_records", "n_frames"):
+                    if type(meta.get(field)) is not int or meta[field] < 0:
+                        raise ValueError(f"meta {field} must be a nonnegative integer")
+                n_records, total = meta["n_records"], meta["n_frames"]
                 if index.count != n_records:
                     raise ValueError(f"index has {index.count} rows, meta says {n_records} records")
-                expected = np.concatenate([[0], np.cumsum(counts)[:-1]]) if n_records else first
-                if not np.array_equal(first, expected) or int(counts.sum()) != total:
-                    raise ValueError("index first_frame is not the prefix sum of n_frames")
-                # A record's trajectory may hold zero frames; only the flag says
-                # it has one at all.
-                flags = index.columns.get("has_trajectory")
-                carries = [False] * n_records if flags is None else flags.values.tolist()
+                for name, dtype in _INDEX_DTYPES.items():
+                    column = index.columns.get(name)
+                    if column is None:
+                        raise ValueError(f"index is missing {name}")
+                    if (
+                        column.dtype != dtype
+                        or column.shape != (n_records,)
+                        or column.validity is not None
+                    ):
+                        raise ValueError(f"index {name} requires one non-null {dtype} per record")
+
+                # Python integers keep the prefix sum exact across the full u64 range.
+                first = index.columns["first_frame"].values.tolist()
+                counts = index.columns["n_frames"].values.tolist()
+                expected = 0
+                for start, count in zip(first, counts, strict=True):
+                    if start != expected:
+                        raise ValueError("index first_frame is not the prefix sum of n_frames")
+                    expected += count
+                if expected != total:
+                    raise ValueError(f"index has {expected} frames, meta says {total}")
+                # Only the flag distinguishes an empty trajectory from an absent one.
+                carries = index.columns["has_trajectory"].values.tolist()
                 records = [
-                    self._record(txn, r, int(first[r]), int(counts[r]), bool(carries[r]), schema)
+                    self._record(txn, r, first[r], counts[r], carries[r], schema)
                     for r in range(n_records)
                 ]
                 raw = txn.get(FF_KEY)

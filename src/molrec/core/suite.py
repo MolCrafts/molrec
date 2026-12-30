@@ -30,6 +30,7 @@ from molrec.core.model import (
     META_TAGS,
     META_TYPES_ATTR,
     NUMPY_DTYPE,
+    RESERVED_INDEX_COLUMNS,
     STORED,
     ArrayModel,
     ArrayNodeModel,
@@ -2490,26 +2491,30 @@ def _typed_system() -> FrameModel:
     )
 
 
-def _break_first_frame(storage: Any) -> None:
-    """Rewrite the index so ``first_frame`` is no longer the prefix sum."""
+def _break_index(storage: Any, *, name: str = "first_frame", defect: str = "prefix") -> None:
+    """Break one binding column while keeping a decodable records block."""
     from molrec.core.bindings.lmdb import INDEX_BLOCK, INDEX_KEY, decode_frame, encode_frame
 
-    env = storage.open(write=True)
-    try:
-        with env.begin(write=True) as txn:
-            block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
-            first = np.array(block.columns["first_frame"].values, dtype="uint64")
-            first[-1] += 1
-            columns = {
-                **block.columns,
-                "first_frame": ColumnModel(dtype="u64", shape=first.shape, values=first),
-            }
-            txn.put(
-                INDEX_KEY,
-                encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
-            )
-    finally:
-        env.close()
+    with storage.open(write=True) as env, env.begin(write=True) as txn:
+        block = decode_frame(txn.get(INDEX_KEY)).blocks[INDEX_BLOCK]
+        columns = dict(block.columns)
+        column = columns.pop(name)
+        values = column.values.tolist()
+        if defect == "prefix":
+            values[-1] += 1
+            columns[name] = _column("u64", values)
+        elif defect == "dtype":
+            columns[name] = _column("i64", values)
+        elif defect == "vector":
+            columns[name] = _column(column.dtype, [[v] for v in values])
+        elif defect == "null":
+            columns[name] = _column(column.dtype, values, validity=[False] * block.count)
+        elif defect != "missing":
+            raise ValueError(defect)
+        txn.put(
+            INDEX_KEY,
+            encode_frame({INDEX_BLOCK: BlockModel(count=block.count, columns=columns)}, {}),
+        )
 
 
 def _break_buffer_offset(storage: Any, *, field: str, at: int | float) -> None:
@@ -2949,9 +2954,20 @@ class CollectionSuite(Suite):
             exercises="first_frame is the prefix sum of n_frames; a reader refuses otherwise",
             expect_violation="broken_index",
             backends=("lmdb",),
-            tamper=_break_first_frame,
+            tamper=_break_index,
             model=CollectionModel(meta=meta, records=[record, record]),
         )
+
+        for name in RESERVED_INDEX_COLUMNS:
+            for defect in ("missing", "dtype", "vector", "null"):
+                yield Case(
+                    id=f"reject-lmdb-index-{name}-{defect}",
+                    exercises=f"refuse a records index with a {defect} error in {name}",
+                    expect_violation="broken_index",
+                    backends=("lmdb",),
+                    tamper=partial(_break_index, name=name, defect=defect),
+                    model=CollectionModel(meta=meta, records=[record]),
+                )
 
         flag = _column("i32", [1, 0], validity=[True, False])
         masked = FrameModel(blocks={"atoms": BlockModel(count=2, columns={"flag": flag})})
