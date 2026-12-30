@@ -29,8 +29,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    NonNegativeInt,
+    InstanceOf,
     PrivateAttr,
+    StrictFloat,
     StrictInt,
     TypeAdapter,
     ValidationInfo,
@@ -1798,16 +1799,22 @@ class ErrorModel(DocumentModel):
     traceback: str | None = None
 
 
+_Counter = Annotated[StrictInt, Field(ge=0)]
+# StrictFloat alone accepts Python objects with __float__, including numpy booleans.
+_ProgressFloat = Annotated[InstanceOf[StrictFloat], Field(allow_inf_nan=False)]
+
+
 class StatusModel(DocumentModel):
     """The lifecycle document (``docs/spec/status.md``). ``state`` is required
-    whenever the section exists; the other named keys are typed, and every key
-    a producer adds is preserved as given."""
+    whenever the section exists. Both counters take non-negative integers.
+    Progress maps names to integers or finite floats. Neither counters nor
+    progress accept booleans or strings. Producer keys are preserved."""
 
     state: str
     stage: str | None = None
-    epoch: NonNegativeInt | None = None
-    global_step: NonNegativeInt | None = None
-    progress: dict[str, StrictInt | float] | None = None
+    epoch: _Counter | None = None
+    global_step: _Counter | None = None
+    progress: dict[str, StrictInt | _ProgressFloat] | None = None
     message: str | None = None
     started_at: Timestamp | None = None
     updated_at: Timestamp | None = None

@@ -42,7 +42,21 @@ Current execution phase, independent of lifecycle state (e.g. `train`,
 `epoch`, `global_step`
 
 Reserved counters: non-negative JSON integers. Extra counters go under
-`status.progress`, an object of named numbers.
+`status.progress`, an object of named numbers. Progress values may be
+negative or fractional. Booleans, strings and non-finite values are invalid
+for both counters and progress. Write a counter as `2`, never `2.0`.
+
+The Python model checks these types when validating a document, including
+one read from Zarr record attributes. For example,
+
+```python
+from molrec.core.model import StatusModel
+
+status = StatusModel.model_validate_json(
+    '{"state":"running","epoch":0,"global_step":2,"progress":{"delta":-0.25}}'
+)
+assert status.progress == {"delta": -0.25}
+```
 
 `message`
 

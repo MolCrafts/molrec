@@ -1569,7 +1569,7 @@
     },
     "StatusModel": {
       "additionalProperties": true,
-      "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists; the other named keys are typed, and every key\na producer adds is preserved as given.",
+      "description": "The lifecycle document (``docs/spec/status.md``). ``state`` is required\nwhenever the section exists. Both counters take non-negative integers.\nProgress maps names to integers or finite floats. Neither counters nor\nprogress accept booleans or strings. Producer keys are preserved.",
       "properties": {
         "epoch": {
           "anyOf": [

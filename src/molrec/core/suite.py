@@ -2233,16 +2233,41 @@ class RecordSuite(Suite):
             model=RecordModel(meta=meta, forcefield=round_trip_forcefield()),
         )
 
-        yield Case(
-            id="status-only-record",
-            exercises="meta and status alone are a record: a run, its unknown keys kept",
-            model=RecordModel(
-                meta=meta,
-                status=StatusModel.model_validate(
-                    {"state": "running", "stage": "train", "global_step": 2, "x_note": None}
-                ),
+        run = RecordModel(
+            meta=meta,
+            status=StatusModel.model_validate(
+                {
+                    "state": "running",
+                    "stage": "train",
+                    "epoch": 0,
+                    "global_step": 2,
+                    "progress": {"samples": 64, "delta": -0.25},
+                    "x_note": None,
+                }
             ),
         )
+        yield Case(
+            id="status-only-record",
+            exercises="a run keeps its integer counters, numeric progress and unknown keys",
+            model=run,
+        )
+        for field, kind, value in (
+            ("epoch", "float", 2.0),
+            ("global_step", "boolean", True),
+            ("global_step", "string", "2"),
+            ("progress", "boolean", {"samples": False}),
+            ("progress", "string", {"delta": "-0.25"}),
+        ):
+            yield Case(
+                id=f"reject-status-{field}-{kind}",
+                exercises=f"refuse a {kind} in status.{field}",
+                expect_violation="invalid_status_number",
+                backends=("zarr",),
+                model=run,
+                tamper=_edit_attrs(
+                    "status", lambda attrs, key=field, bad=value: {**attrs, key: bad}
+                ),
+            )
 
         yield Case(
             id="method-producer-keys",
