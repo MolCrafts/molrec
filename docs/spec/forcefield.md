@@ -156,6 +156,26 @@ Three style-level parameter names are reserved on pair styles. `params.special`
 ε = 2√(εᵢεⱼ)σᵢ³σⱼ³/(σᵢ⁶+σⱼ⁶)). Absent means the style declares none.
 `params.cutoff` (*L*) truncates the style: it prices r < cutoff only.
 
+**Per-pair cutoffs.** A pair table may also carry `cutoff` (*L*, `f64`) as a
+parameter column — LAMMPS's optional last `pair_coeff` argument (`pair_coeff
+i j ε σ cut`). It prices each pair of types *a*, *b* for r < r_c(*a*, *b*):
+
+1. the row for `{a, b}`, where it holds a non-null `cutoff`;
+2. otherwise, when both self rows `{a, a}` and `{b, b}` hold a non-null
+   `cutoff`, those two cutoffs combined as a distance by `params.mixing`
+   (arithmetic ½(r_a+r_b), geometric √(r_a·r_b), sixthpower the sixth-power
+   mean), as LAMMPS `init_one` mixes `cut[i][j]`;
+3. otherwise `params.cutoff`.
+
+A pair no step resolves has no cutoff, and a consumer that needs one
+**MUST** refuse, naming the style and the pair, rather than supply its own.
+A style's other per-pair quantities follow the pair's own cutoff: `shift`
+shifts each pair to zero at r_c(*a*, *b*), and a tail correction integrates
+from it. A non-null row `cutoff` is positive; a reader **MUST** refuse zero
+or a negative value. The same column means the same on an unregistered pair
+style that carries an `expression`: the expression is priced for
+r < r_c(*a*, *b*) only.
+
 ## Style tables
 
 ### Block name
@@ -813,7 +833,7 @@ name of its slot. No coefficient converts.
 | `dihedral_style class2` `K1 φ1 K2 φ2 K3 φ3` | `dihedral.class2` (its `mbt` / `ebt` / `at` / `aat` / `bb13` terms have no mapping) |
 | `improper_style harmonic` `K χ0` | `improper.harmonic`: `k` = K, `chi0` |
 | `improper_style cvff` `K d n` | `improper.cvff`: `k`, `sign` = d, `periodicity`; a writer writes an `improper.periodic` row of one term with γ ∈ {0°, 180°} as `cvff` (`K = k`, `d = cos γ`, `n`), atoms in the row's (AMBER) order |
-| `pair_style lj/cut/coul/long rc` / `pair_coeff i j ε σ` | `pair.lj/cut` (`params.cutoff` = rc; row `itom` i, `jtom` j: a self row for i = j, a cross row otherwise) and `pair.coul/long/pme`. A later `pair_coeff` for the same pair, in either order, replaces the earlier one, as in LAMMPS, so the table holds one row per pair. A cross `pair_coeff` with a wildcard (`pair_coeff c3 * …`) has no mapping and is refused, not expanded |
+| `pair_style lj/cut/coul/long rc` / `pair_coeff i j ε σ [rc_ij]` | `pair.lj/cut` (`params.cutoff` = rc; row `itom` i, `jtom` j: a self row for i = j, a cross row otherwise; a fifth `pair_coeff` value is the row's `cutoff`, [per-pair cutoffs](#the-document)) and `pair.coul/long/pme`. A later `pair_coeff` for the same pair, in either order, replaces the earlier one, as in LAMMPS, so the table holds one row per pair. A cross `pair_coeff` with a wildcard (`pair_coeff c3 * …`) has no mapping and is refused, not expanded |
 | `pair_style lj/charmm/coul/charmm inner outer [inner2 outer2]` / `pair_coeff i j ε σ [ε14 σ14]` | `pair.lj/charmm` (`epsilon`, `sigma`, `epsilon14`, `sigma14` — the 1-4 pair `ε`, `σ` when the line gives two numbers; `params.inner` = inner, `params.cutoff` = outer, `mixing arithmetic` unless `pair_modify mix` says otherwise) and `pair.coul/charmm` (`inner2`, `outer2`, or `inner`, `outer` when absent). A data file's `Pair Coeffs # lj/charmm/coul/charmm` states no cutoffs and has no mapping on its own; `lj/charmm/coul/long` has none yet |
 | `pair_style morse` `D0 alpha r0` | `pair.morse`: `d0`, `alpha`, `r0` |
 | data file `Pair Coeffs` `t ε σ` / `PairIJ Coeffs` `i j ε σ` | as `pair_coeff t t ε σ` / `pair_coeff i j ε σ`: `PairIJ Coeffs` rows with i ≠ j are cross rows |
@@ -882,6 +902,8 @@ The force-field suite (`module = "forcefield"`) pins down:
   and a reversed restatement of it with equal parameters, survive beside the
   self rows (that the row overrides `mixing` is an energy, which a format
   suite does not compute);
+- `ff-pair-row-cutoffs`: a per-pair `cutoff` column beside `params.cutoff`,
+  one row null, comes back bit for bit;
 - `ff-hybrid-styles`: two bond styles, and a record whose `bonds` carry
   `style`;
 - `ff-per-instance-style`: a style with no rows beside relation columns that
@@ -916,7 +938,8 @@ The force-field suite (`module = "forcefield"`) pins down:
   in a non-null row), `reject-ff-array-param-nonfinite` (a `NaN` in a
   non-null row of a bond table's `f64[T, 2, 2]` parameter),
   `reject-ff-array-param-string` (a `string[T, 2]` column),
-  and `reject-ff-lj-charmm-one-four` (`one_four = "both"`).
+  `reject-ff-pair-cutoff-not-positive` (a row whose `cutoff` is 0) and
+  `reject-ff-lj-charmm-one-four` (`one_four = "both"`).
 
 The record suite adds `record-with-forcefield` (a `system` whose `atoms.type`
 and `bonds.type` link into it), `forcefield-only-record` and
