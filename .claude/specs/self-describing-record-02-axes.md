@@ -85,7 +85,7 @@ Zarr 往返指帧路径 `write_block`/`read_block`，以及轨迹 codec 的 `wri
 
 ## Testing strategy
 
-单元测试只打一个模块里的一个函数或方法。单测命令是 `uv run --locked pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加端到端套件。
+单元测试只打一个模块里的一个函数或方法。单测命令是 `uv run pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加端到端套件。
 
 - `tests/test_core/test_model.py` → `TestBlockModel`：`BlockModel` 的校验器。快乐路径是 `count=8`、`structural_shape=(2, 2, 2)`、`structural_axes=("a", "b", "c")`、一列 `rho`（`f64`，`shape=(8,)`，`values` 可空）构造成功，两字段等于这两个字面量。边界：只有形状、只有轴名、`("a", "b")` 配 `(2, 2, 2)`，三处均为 `ValidationError`。无形状且无轴的普通表仍然成功，`structural_axes is None`。
 - 同文件 → `TestSequenceBlockModel`：对 `SequenceBlockModel` 重复上述四则（快乐路径加三则拒绝）。`model_dump(mode="json")` 在无轴时不含 `structural_axes` 键，在快乐路径时该键为 `["a", "b", "c"]`。
@@ -95,7 +95,7 @@ Zarr 往返指帧路径 `write_block`/`read_block`，以及轨迹 codec 的 `wri
 - JSON Schema 只描述类型（字符串数组或 null），不编码配对。配对只由模型保证，与形状乘积不进 schema 的现状相同。`valid-structural-axes.json` 使用 `[2, 2, 2]` 与 `["a", "b", "c"]`；`invalid-structural-axes-not-strings.json` 把轴写成 `[1, 2, 3]`，jsonschema 拒绝。既有 `structural_shape: null` 且不带轴的 fixture 仍然合法。
 - 回归例 `regressions/self-describing-record-02-axes.py`：只通过 `molrec.core.model` 的 `FrameModel` / `BlockModel` / `ColumnModel`。帧内一块 `density`，`structural_shape=(2, 2, 2)`，`structural_axes=("a", "b", "c")`，`count=8`。`FrameModel.model_validate(frame.model_dump(mode="json"))` 之后，这两字段仍是这两个字面量。脚本注释写明无第三方 oracle、无 molrs。不导入 zarr、lmdb 或 molrs。
 
-全套检查是 `uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .`，以及 `uv run --locked pytest -q -m "not molrs"`。布局漂移由 `tests/test_layout_doc.py` 覆盖：密度块的生成树里出现 `structural_axes`。
+全套检查是 `uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .`，以及 `uv run pytest -q -m "not molrs"`。布局漂移由 `tests/test_layout_doc.py` 覆盖：密度块的生成树里出现 `structural_axes`。
 
 ## Out of scope
 

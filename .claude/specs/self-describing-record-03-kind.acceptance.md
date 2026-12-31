@@ -5,7 +5,7 @@ criteria:
     summary: Kind-frame extra section round-trips through RecordModel
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_frame_section_round_trips
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_frame_section_round_trips
       exits 0. The test builds kpoints kind frame, block grid, count 2, f64 columns
       kx=[0.0, 0.5], ky=[0.0, 1.0], kz=[-0.25, 0.5], dumps and validates again, and
       those three columns still equal the literals.
@@ -14,28 +14,28 @@ criteria:
     summary: Kind-document extra keeps a null key
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_document_keeps_a_null_key
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_document_keeps_a_null_key
       exits 0, and the asserted document is exactly {kind: document, note: null}.
     status: pending
   - id: ac-003
     summary: Kind-sequence extra round-trips step [0]
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_sequence_round_trips
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kind_sequence_round_trips
       exits 0, and the revalidated extra still has kind sequence and step [0].
     status: pending
   - id: ac-004
     summary: Kind-array extra pairs ArrayModel with sidecar meta
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_array_section_pairs_an_array_with_sidecar_meta
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_array_section_pairs_an_array_with_sidecar_meta
       exits 0. Entry basis has f64 values [1.0, 2.0] and sidecar meta unit bohr.
     status: pending
   - id: ac-005
     summary: Illegal kind strings and non-strings fail validation
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_illegal_kind_is_refused
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_illegal_kind_is_refused
       exits 0. kind basis, kind 1, and kind "" each raise ValidationError whose
       message names the bad value and the set document, frame, sequence, array.
     status: pending
@@ -43,7 +43,7 @@ criteria:
     summary: Missing kind stays an uninterpreted NodeModel
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_unknown_root_section_is_a_subtree
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_an_unknown_root_section_is_a_subtree
       tests/test_core/test_model.py::TestRecordModel::test_attributes_kind_does_not_promote
       exits 0. x_vendor without a top-level kind is NodeModel(attributes={a: 1}),
       and a kind key nested under attributes is still NodeModel payload.
@@ -52,7 +52,7 @@ criteria:
     summary: Kinded extras do not replace substantive-section or meta rules
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kinded_section_does_not_count_as_substantive
+      uv run pytest -q tests/test_core/test_model.py::TestRecordModel::test_a_kinded_section_does_not_count_as_substantive
       tests/test_core/test_model.py::TestRecordModel::test_a_frame_section_meta_key_named_kind_is_refused
       exits 0. meta plus only kpoints fails the at-least-one substantive-section
       rule, and a frame-section meta key named kind is ValidationError.
@@ -61,7 +61,7 @@ criteria:
     summary: Zarr kind=frame uses the frame codec and the kpoints literals
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_frame_round_trips_through_the_frame_codec
+      uv run pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_frame_round_trips_through_the_frame_codec
       tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_frame_keeps_a_meta_key_beside_kind
       exits 0. Read model equals the written record; kpoints attrs kind is frame;
       grid kx/ky/kz equal [0.0, 0.5], [0.0, 1.0], [-0.25, 0.5]; _meta_types does
@@ -71,7 +71,7 @@ criteria:
     summary: Zarr kind=document is attributes only
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_document_is_group_attributes
+      uv run pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_document_is_group_attributes
       tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_document_with_a_child_is_refused
       exits 0. A childless document round-trips kind and note null; a document
       group that has a child array makes ZarrRecordCodec.read raise ValueError.
@@ -80,7 +80,7 @@ criteria:
     summary: Zarr kind=sequence uses the trajectory codec
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_sequence_round_trips_through_the_trajectory_codec
+      uv run pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_sequence_round_trips_through_the_trajectory_codec
       exits 0. The read model has step [0], and the group attrs include kind
       sequence and nstep 1.
     status: pending
@@ -88,7 +88,7 @@ criteria:
     summary: Zarr kind=array stores the pair and refuses a half pair
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_array_round_trips_data_and_sidecar
+      uv run pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_array_round_trips_data_and_sidecar
       tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_kind_array_without_its_sidecar_is_refused
       exits 0. basis values are [1.0, 2.0], meta/basis unit is bohr, group kind
       is array; a data array without meta/<name> makes read raise ValueError.
@@ -97,7 +97,7 @@ criteria:
     summary: Illegal and nested kind stay on the uninterpreted path rules
     type: code
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_an_illegal_kind_on_read_is_refused
+      uv run pytest -q tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_an_illegal_kind_on_read_is_refused
       tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_a_nested_kind_attribute_is_not_a_section
       tests/test_core/test_bindings/test_zarr.py::TestZarrRecordCodec::test_reserved_sections_are_written_without_kind
       exits 0. kind widget raises ValueError; a nested kind attribute inside a
@@ -137,7 +137,7 @@ criteria:
     summary: Regression script reproduces the hard-coded kpoints frame
     type: runtime
     pass_when: |
-      uv run --locked python regressions/self-describing-record-03-kind.py exits 0.
+      uv run python regressions/self-describing-record-03-kind.py exits 0.
       The script does not import molrs. It round-trips a record whose extra
       root section kpoints is kind frame, block grid, f64 columns
       kx=[0.0, 0.5], ky=[0.0, 1.0], kz=[-0.25, 0.5] through RecordModel and
@@ -148,7 +148,7 @@ criteria:
     type: runtime
     pass_when: |
       uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .
-      and uv run --locked pytest -q both exit 0, including the existing
+      and uv run pytest -q both exit 0, including the existing
       schema-export and layout-doc drift tests.
     status: pending
 ---

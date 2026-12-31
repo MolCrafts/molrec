@@ -157,7 +157,7 @@ created: 2026-10-09
 
 ## Testing strategy
 
-单元测试只打一个模块里的一个方法，用 `uv run --locked pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加 e2e。
+单元测试只打一个模块里的一个方法，用 `uv run pytest -q tests/<file>.py::<test>`。不在 `tests/` 下加 e2e。
 
 - `tests/test_observables/test_model.py` 的 `TestArray` 只构造 `Array`，从而打到 `_shape_dims_and_dtype_agree` 与 `extent`。通过：`dims=("bin",)`、`shape=(3,)`、`dtype="f64"`、`data=[0.0, 0.1, 0.2]`、`unit="angstrom"`，`extent == {"bin": 3}`。边界：`dims` 与秩不一致、`data.shape` 与 `shape` 不一致、dtype 不一致，都是 `ValueError`；`dims=()` 且 `shape=()` 的 0 维数组通过；`unit is None` 保持 `None`。
 - 同文件 `TestObservablesModel` 只打 `_dimensions_are_consistent` 与派生的 `dims`。通过：同一维名两侧长度都是 3，`model_dump` 不含键 `dims`，`dims` 属性等于由数组算出的映射。边界：坐标侧长度 3、观测量侧长度 2，`ValueError`。

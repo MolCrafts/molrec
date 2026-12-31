@@ -5,7 +5,7 @@ criteria:
     summary: BlockModel accepts shape (2, 2, 2) with axes ("a", "b", "c")
     type: runtime
     pass_when: |
-      uv run --locked pytest -q tests/test_core/test_model.py::TestBlockModel
+      uv run pytest -q tests/test_core/test_model.py::TestBlockModel
       passes a test that constructs count=8, structural_shape=(2, 2, 2),
       structural_axes=("a", "b", "c") and reads those two values back unchanged.
     status: pending
@@ -77,7 +77,7 @@ criteria:
       schema/core/block.schema.json and
       schema/binding/sequence-schema.schema.json each list property
       structural_axes as an array of strings or null, and
-      uv run --locked pytest -q tests/test_schema_export.py passes with no
+      uv run pytest -q tests/test_schema_export.py passes with no
       hand-edited drift.
     status: pending
   - id: ac-010
@@ -94,7 +94,7 @@ criteria:
     summary: Regression round-trips the public model with hard-coded axes
     type: runtime
     pass_when: |
-      uv run --locked python regressions/self-describing-record-02-axes.py
+      uv run python regressions/self-describing-record-02-axes.py
       exits 0. The script builds a FrameModel density block with
       structural_shape (2, 2, 2) and structural_axes ("a", "b", "c"),
       restores it via model_validate(model_dump(mode="json")), and asserts
@@ -113,7 +113,7 @@ criteria:
     type: runtime
     pass_when: |
       uvx ruff@0.16.5 format --check . && uvx ruff@0.16.5 check .
-      exits 0, and uv run --locked pytest -q -m "not molrs" exits 0,
+      exits 0, and uv run pytest -q -m "not molrs" exits 0,
       including tests/test_layout_doc.py.
     status: pending
 ---
