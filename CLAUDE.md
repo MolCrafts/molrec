@@ -85,9 +85,8 @@ uvx pre-commit install
 ```
 
 - **commit** (staged files): file hygiene and ruff.
-- **push**: the bare `import molrec` and the pure suite, when the push affects
-  them. Nothing compiles, but `molci` wants the `../molpy` checkout to exist
-  (`molci partners` clones it).
+- **push**: every check of `.github/ci.toml`. `conformance` builds molpy from the
+  `../molpy` checkout (`molci partners` clones it).
 
 **Never `git commit --no-verify` / `git push --no-verify`**, and never merge
 a red PR.
@@ -141,9 +140,9 @@ molpy version that its release commit names.
 
 ## CI
 
-A push runs the quick checks of `.github/ci.toml` (see Hooks). `master` runs every
-check on Linux, then the suite and the conformance tests on macOS and Windows; a
-pull request from a fork gets the push checks on Linux. The scheme is described in
+A push runs every check of `.github/ci.toml` that it can break, to the end.
+GitHub repeats all of them on Linux, for a pull request into `master` or from a
+fork, and on macOS too after the merge into `master`. The scheme is described in
 [molcrafts-ci](https://github.com/MolCrafts/molcrafts-ci/blob/dev/docs/ci.md).
 Cloudflare Pages deploys the site; molrec publishes nothing, so there is no
 `release.yml`.
