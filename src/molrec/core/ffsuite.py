@@ -312,6 +312,33 @@ class ForceFieldSuite(Suite):
         )
 
         yield Case(
+            id="ff-pair-row-cutoffs",
+            exercises="a per-pair cutoff column on a pair table: self and cross rows with their "
+            "own cutoffs, one row null (it takes the mixed or style cutoff), beside params.cutoff",
+            model=forcefield(
+                [
+                    atoms(["A", "B", "C"], mass=[1.0, 1.0, 1.0]),
+                    (
+                        style(
+                            "pair",
+                            "lj/cut",
+                            params={"mixing": "arithmetic", "shift": 1.0, "cutoff": 3.0},
+                        ),
+                        table(
+                            ["A", "B", "C", "A-B"],
+                            itom=["A", "B", "C", "A"],
+                            jtom=["A", "B", "C", "B"],
+                            epsilon=[1.0, 1.2, 1.0, 1.5],
+                            sigma=[1.0, 1.15, 0.55, 0.9],
+                            cutoff=_floats([2.5, 2.875, 0.0, 2.25], [True, True, False, True]),
+                        ),
+                    ),
+                ],
+                units=ForceFieldUnitsModel(preset="lj"),
+            ),
+        )
+
+        yield Case(
             id="ff-hybrid-styles",
             exercises="two bond styles of one category both define CT-HC",
             model=forcefield(
@@ -792,6 +819,30 @@ class ForceFieldSuite(Suite):
                         ),
                     ],
                     tables={**base.tables, "pair.lj%2Fcharmm": no_rows(2)},
+                ),
+            ),
+            (
+                "reject-ff-pair-cutoff-not-positive",
+                "a non-null per-pair cutoff is positive",
+                _unvalidated(
+                    base,
+                    styles=[*base.styles, lj],
+                    tables={
+                        **base.tables,
+                        lj.block: BlockModel.model_construct(
+                            count=1,
+                            columns={
+                                "name": _strings(["CT"]),
+                                "itom": _strings(["CT"]),
+                                "jtom": _strings(["CT"]),
+                                "epsilon": _floats([0.1]),
+                                "sigma": _floats([3.0]),
+                                "cutoff": _floats([0.0]),
+                            },
+                            structural_shape=None,
+                            targets=None,
+                        ),
+                    },
                 ),
             ),
         ]

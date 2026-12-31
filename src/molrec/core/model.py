@@ -1944,6 +1944,11 @@ CATEGORY_ARITY: dict[str, int] = {
 #: ``f64[T, S...]``.
 CMAP_GRID = "grid"
 
+#: A pair table's per-pair cutoff column (*L*, ``f64[T]``): a non-null row
+#: value overrides ``params.cutoff`` for that pair (``docs/spec/
+#: forcefield.md``, per-pair cutoffs).
+PAIR_CUTOFF = "cutoff"
+
 #: The values ``pair.lj/charmm``'s style parameter ``one_four`` may take: at
 #: which parameters a ``special_bonds`` 1-4 pair is priced.
 ONE_FOUR_VALUES: tuple[str, ...] = ("regular", "epsilon14")
@@ -2271,6 +2276,8 @@ def _check_style_table(style: StyleModel, table: BlockModel, class_keyed: bool) 
     # Linking rule 3: a pair table prices each unordered pair of types once.
     if style.category == "pair" and present == ["itom", "jtom"]:
         _check_pair_restatements(where, table, names)
+    if style.category == "pair" and PAIR_CUTOFF in table.columns:
+        _check_pair_cutoffs(where, table.columns[PAIR_CUTOFF])
 
 
 def _check_array_param(where: str, name: str, column: ColumnModel) -> None:
@@ -2321,6 +2328,18 @@ def _cells(column: ColumnModel, count: int) -> list[Any]:
         return values
     validity = column.validity.tolist()
     return [value if valid else None for value, valid in zip(values, validity, strict=True)]
+
+
+def _check_pair_cutoffs(where: str, column: ColumnModel) -> None:
+    """A pair table's per-pair ``cutoff`` column: ``f64[T]``, every non-null
+    row finite and positive (``forcefield.md``, per-pair cutoffs)."""
+    if column.dtype != "f64" or column.shape[1:]:
+        trailing = list(column.shape[1:]) or ""
+        raise ValueError(f"{where}: the per-pair cutoff is f64[T], found {column.dtype}{trailing}")
+    cells = _cells(column, column.shape[0])
+    for row, value in enumerate(cells):
+        if value is not None and not (math.isfinite(value) and value > 0.0):
+            raise ValueError(f"{where}: row {row} has cutoff {value}; a pair cutoff is positive")
 
 
 def _check_pair_restatements(where: str, table: BlockModel, names: list[str]) -> None:
