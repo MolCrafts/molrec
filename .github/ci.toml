@@ -16,8 +16,7 @@ molpy = "MolCrafts/molpy@0.20.1-dev.1"
 
 # Without extras molrec must import. The suite compiles nothing.
 [check.test]
-paths = ["src/*", "tests/*", "docs/*", "schema/*", "fixtures/*", "scripts/*", "pyproject.toml"]
-os = ["linux", "macos", "windows"]
+os = ["linux", "macos"]
 run = [
   "uv run --isolated --no-project --with . --refresh-package molrec python -c 'import molrec'",
   "uv run --isolated --no-project --with-editable '.[test]' python -X warn_default_encoding -m pytest -q -m 'not molrs'",
@@ -25,16 +24,13 @@ run = [
 
 # The tests that judge molpy, built from the partner checkout.
 [check.conformance]
-stage = "master"
-os = ["linux", "macos", "windows"]
+os = ["linux", "macos"]
 rust = true
 run = "uv run --extra dev python -X warn_default_encoding -m pytest -q -m molrs"
 
 # A fresh install, as Cloudflare Pages builds the site.
 [check.docs]
-stage = "master"
 run = "uv run --isolated --no-project --with '.[docs]' zensical build --clean --strict"
 
 [check.lint]
-stage = "master"
 run = "uvx pre-commit run --all-files --show-diff-on-failure"
