@@ -9,14 +9,24 @@ key it does not name. The dims-based redesign is the draft in
 :mod:`molrec.draft.observables`, not part of the contract.
 
 The data array is a :class:`molrec.core.model.ArrayModel`, the record's one
-typed array of any shape.
+typed array of any shape. Set ``time_dependent`` explicitly in the metadata.
+The model and the Zarr reader accept only JSON booleans for this field.
+With ``true``, the array must have a leading trajectory axis. With ``false``,
+any rank is allowed, including zero.
+
+>>> from molrec.observables.model import ObservableMetaModel
+>>> meta = ObservableMetaModel.model_validate_json(
+...     '{"kind":"scalar","description":"energy per frame","time_dependent":true}'
+... )
+>>> meta.time_dependent
+True
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from molrec.core.model import ArrayModel, DocumentModel, check_names, check_node_name
 
@@ -49,7 +59,7 @@ class ObservableMetaModel(DocumentModel):
 
     kind: Annotated[str, Field(min_length=1)]
     description: str
-    time_dependent: bool
+    time_dependent: StrictBool
     unit: str | None = None
     axes: list[str] | None = None
     sampling: str | None = None

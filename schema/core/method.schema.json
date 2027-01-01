@@ -25,61 +25,65 @@
       ],
       "title": "EngineModel",
       "type": "object"
-    },
-    "MethodModel": {
-      "additionalProperties": true,
-      "description": "The scientific / training context document (``docs/spec/method.md``).\n``type``, ``description`` and ``engine.name`` are required whenever the\nsection exists; a ``workflow`` names its stages in ``order`` and gives\neach one its own method document in ``stages``.",
-      "properties": {
-        "description": {
-          "title": "Description",
-          "type": "string"
-        },
-        "engine": {
-          "$ref": "#/$defs/EngineModel"
-        },
-        "order": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Order"
-        },
-        "stages": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/MethodModel"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Stages"
-        },
-        "type": {
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "description",
-        "engine"
-      ],
-      "title": "MethodModel",
-      "type": "object"
     }
   },
-  "$ref": "#/$defs/MethodModel"
+  "$dynamicAnchor": "method",
+  "additionalProperties": true,
+  "description": "Scientific or training context (see ``docs/spec/method.md``).\n\nEvery method requires ``type``, ``description`` and ``engine.name``. A workflow\nlists each stage id exactly once in ``order`` and maps ids to method documents\nin ``stages``. For every other type, both keys belong to the producer.\nThey can hold any JSON value, including null, or be absent. Omitted keys\nread as ``None`` on the model and stay absent from the stored document.\n\n>>> from molrec.core.model import MethodModel, document\n>>> method = MethodModel(type=\"ml\", description=\"score\", engine={\"name\": \"ml\"},\n...                      order=None, stages=[True, 1.25])\n>>> document(method)[\"order\"] is None\nTrue\n>>> document(method)[\"stages\"]\n[True, 1.25]",
+  "if": {
+    "properties": {
+      "type": {
+        "const": "workflow"
+      }
+    }
+  },
+  "properties": {
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "engine": {
+      "$ref": "#/$defs/EngineModel"
+    },
+    "order": {
+      "default": null,
+      "title": "Order"
+    },
+    "stages": {
+      "default": null,
+      "title": "Stages"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "description",
+    "engine"
+  ],
+  "then": {
+    "properties": {
+      "order": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "stages": {
+        "additionalProperties": {
+          "$dynamicRef": "#method"
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "order",
+      "stages"
+    ]
+  },
+  "title": "MethodModel",
+  "type": "object"
 }

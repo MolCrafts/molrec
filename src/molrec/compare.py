@@ -65,7 +65,10 @@ def _at(path: str, key: Any) -> str:
 
 def _diff_model(expected: BaseModel, actual: Any, path: str) -> tuple[Violation, ...]:
     found: list[Violation] = []
+    producer_keys = getattr(type(expected), "_producer_keys", ())
     for name in type(expected).model_fields:
+        if name in producer_keys:
+            continue
         want = getattr(expected, name)
         got = _field(actual, name)
         if got is _ABSENT:
@@ -76,7 +79,7 @@ def _diff_model(expected: BaseModel, actual: Any, path: str) -> tuple[Violation,
                 found.append(Violation(kind="missing_field", path=_at(path, name), detail="absent"))
             continue
         found.extend(diff(want, got, _at(path, name)))
-    found.extend(_diff_extras(expected, actual, path))
+    found.extend(_diff_extras(expected, actual, path, producer_keys))
     return tuple(found)
 
 
@@ -89,7 +92,9 @@ def _extras(value: Any, declared: frozenset[str]) -> dict[str, Any]:
     return {}
 
 
-def _diff_extras(expected: BaseModel, actual: Any, path: str) -> tuple[Violation, ...]:
+def _diff_extras(
+    expected: BaseModel, actual: Any, path: str, producer_keys: tuple[str, ...] = ()
+) -> tuple[Violation, ...]:
     """Hold ``extra="allow"`` to what it promises.
 
     Unknown keys live in ``__pydantic_extra__``, never in ``model_fields``, so
@@ -102,7 +107,18 @@ def _diff_extras(expected: BaseModel, actual: Any, path: str) -> tuple[Violation
     gives: a lost key and an invented key are equally a roundtrip failure.
     """
     declared = frozenset(type(expected).model_fields)
-    return _diff_mapping(_extras(expected, declared), _extras(actual, declared), path)
+    want = _extras(expected, declared)
+    got = _extras(actual, declared)
+    # Some producer keys are declared for attribute-based adapters. Like
+    # extras, they distinguish an explicit null from an omitted key.
+    for name in producer_keys:
+        for model, keys in ((expected, want), (actual, got)):
+            if isinstance(model, BaseModel) and name not in model.model_fields_set:
+                continue
+            value = _field(model, name)
+            if value is not _ABSENT:
+                keys[name] = value
+    return _diff_mapping(want, got, path)
 
 
 def _diff_mapping(expected: Mapping, actual: Any, path: str) -> tuple[Violation, ...]:

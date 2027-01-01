@@ -477,16 +477,71 @@ class TestRecordAlignment:
         RecordModel(meta=MetaModel(), system=system, frame=frame)
 
 
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        (MetaModel, "created_at"),
+        (StatusModel, "started_at"),
+        (StatusModel, "updated_at"),
+        (StatusModel, "finished_at"),
+    ],
+)
+class TestTimestamp:
+    """Offline cases for docs/spec/status.md and overview.md (meta.created_at)."""
+
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            "2026-08-04T12:00:00",
+            "2026-08-04",
+            "yesterday",
+            "2026-02-29T12:00:00Z",
+            "2026-08-04T12:00:00+02",
+            "2026-08-04T12:00:00+0200",
+            "2026-08-04T12:00:00-02:00:01",
+            "2026-08-04T12:00:00+02:00.5",
+            "2026-08-04T12:00:00+24:00",
+            "2026-08-04T12:00:00-00:60",
+            "2026-08-04T12:00:00+02:00Z",
+            "2026-08-04T12:00Z",
+            "2026-08-04T12:00:00,5Z",
+            "2016-12-31T23:59:61Z",
+            "2016-12-31T23:59:60+01:00",
+            "2016-12-30T23:59:60Z",
+            "2017-12-31T23:59:60Z",
+            "2016-06-31T23:59:60Z",
+            "2016-12-31T23:59:60+00:60",
+        ],
+    )
+    def test_a_timestamp_names_an_instant(
+        self, model: type[MetaModel | StatusModel], field: str, stamp: str
+    ) -> None:
+        with pytest.raises(ValidationError, match="RFC 3339"):
+            model.model_validate({"state": "running", field: stamp})
+
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            "2026-08-04T00:00:00Z",
+            "2026-08-04T00:00:01+00:00",
+            "2026-08-04T12:00:00.5Z",
+            "2024-02-29t12:00:00.123456700z",
+            "2026-08-04T12:00:00+05:30",
+            "2026-08-04T12:00:00.50-23:59",
+            "2026-08-04T12:00:00-00:00",
+            "2016-12-31T23:59:60Z",
+            "2017-01-01T05:29:60.125+05:30",
+            "2015-06-30t16:59:60-07:00",
+        ],
+    )
+    def test_a_timestamp_is_kept_as_written(
+        self, model: type[MetaModel | StatusModel], field: str, stamp: str
+    ) -> None:
+        document = model.model_validate({"state": "running", field: stamp})
+        assert document.model_dump(mode="json")[field] == stamp
+
+
 class TestRunDocuments:
-    @pytest.mark.parametrize("stamp", ["2026-08-04T12:00:00", "2026-08-04", "yesterday"])
-    def test_a_timestamp_names_an_instant(self, stamp: str) -> None:
-        with pytest.raises(ValidationError, match="RFC 3339|instant"):
-            StatusModel(state="running", started_at=stamp)
-
-    def test_a_timestamp_is_kept_as_written(self) -> None:
-        stamp = "2026-08-04T12:00:00.5Z"
-        assert StatusModel(state="running", started_at=stamp).started_at == stamp
-
     def test_counters_are_non_negative_integers(self) -> None:
         with pytest.raises(ValidationError):
             StatusModel(state="running", epoch=-1)

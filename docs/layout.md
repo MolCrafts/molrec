@@ -90,7 +90,7 @@ with its kind, its attribute keys and its children.
 <!-- BEGIN generated:overview -->
 ```text
 tour.mrec/          the root group; its attributes: {}
- \-- meta/          document         attributes: creator, created_at, units
+ \-- meta/          document         attributes: creator, created_at, modules, units
  \-- system/        frame-shaped     attributes: smiles, total_charge, _meta_types
  |                                   children:   atoms/, bonds/, angles/, dihedrals/
  \-- frame/         frame-shaped     attributes: smiles, total_charge, units,
@@ -719,9 +719,9 @@ value per sample), and `time_dependent: true` says the leading axis of `msd`
 is the trajectory's frames.
 
 **Metrics** are run-local curves (training loss, validation error), kept
-apart from scientific results. This run record is the
-`fixtures/run-minimal` golden: `meta`, `status` and `method` documents, and
-a `metrics/` group holding both forms of the same three events.
+apart from scientific results. This example extends the `fixtures/run-minimal`
+golden with a custom `training` method declared in `meta.modules.training`.
+The `metrics/` group holds both forms of the same three events.
 
 <!-- BEGIN generated:metrics -->
 ```text
@@ -729,6 +729,7 @@ fit.mrec/
  \-- meta/
  |    +-- creator: {"name": "molrec-fixtures", "version": "0.0.0"}
  |    +-- created_at: "2026-08-04T00:00:00+00:00"
+ |    +-- modules: {"training": {}}
  \-- method/
  |    +-- type: "training"
  |    +-- description: "fit a potential to the H2O2 conformers"
@@ -793,9 +794,217 @@ metrics/metrics.jsonl:
   log; lines appended past the watermark would be newer, and a reader would
   add them.
 
+### Copying a run with its log
+
+`ZarrRecordCodec.read` reads a directory (`ZarrRecordStorage`) or a read-only
+archive (`PackedRecordStorage`). For a record with metrics, `record.metrics.wal`
+holds the whole plain file in memory as bytes, including tags and custom
+events before the watermark. An absent file gives `None` and stays absent
+on write. An empty file gives `b""` and stays empty. The catalog watermark
+lives separately in `record.metrics.attributes["wal"]` when present.
+A live log can exist before the Zarr group does. In that case
+`record.metrics.wal_only` is true and the copy has no `metrics/zarr.json`.
+If both are absent, `record.metrics` is `None`. A copy preserves even an
+unterminated tail. Use `record, view = codec.read(source, reconciled=True)`
+for a logical view that ignores that tail and checks complete lines.
+
+The metrics group reserves `metrics.jsonl` for the plain file even when
+absent. An array or group at or below that path raises `ValueError` on read,
+write or reopen with `codec.metrics_writer(storage)`, even without
+`metrics/zarr.json`. Reopening checks the path before repairing the catalog
+or truncating the log. These checks also reject root aliases such as
+`METRICS`, even without group metadata. Extension sections cannot use
+`metrics` or the staging and recovery directory `__molrec_metrics`.
+Reservations ignore ASCII case and treat backslashes as path separators,
+so names such as `Metrics.jsonl\child` inside `metrics` are also reserved.
+
+Writing the record to a fresh directory copies the log in order, without
+replaying events, changing the dense arrays or advancing the watermark.
+For example, this copies a running job with a single live event.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.bindings.zarr import ZarrRecordCodec, ZarrRecordStorage
+from molrec.core.model import MetricsNodeModel, RecordModel
+
+wal = b'{"t":"scalar","k":"loss","s":1,"w":"2026-08-04T00:00:01Z","v":0.5}\n'
+record = RecordModel(meta={}, status={"state": "running"}, metrics=MetricsNodeModel(wal=wal))
+codec = ZarrRecordCodec()
+with TemporaryDirectory() as work:
+    source = ZarrRecordStorage(Path(work) / "run.mrec")
+    target = ZarrRecordStorage(Path(work) / "copy.mrec")
+    codec.write(record, source)
+    codec.write(codec.read(source), target)
+    assert (target.path / "metrics/metrics.jsonl").read_bytes() == wal
+```
+
 The rules: [Observables](spec/observables.md),
 [Metrics](spec/metrics.md), [Metrics WAL](spec/metrics-wal.md),
 [Status](spec/status.md), [Method](spec/method.md).
+
+### Reading logical events in Python
+
+Use `molrec.metrics.MetricSeries` in memory with logical fields from a host
+log or record. A repeated step replaces the entire point at its first
+position. Omit `step` throughout a series to keep every event.
+
+```python
+from molrec.metrics import MetricSeries
+
+series = MetricSeries(writer=True)
+for step, value in [(2, 0.5), (1, 0.75), (2, 0.25)]:
+    series.add(
+        {
+            "type": "scalar",
+            "key": "train/loss",
+            "step": step,
+            "wall_time": "2026-08-04T12:00:00Z",
+            "value": value,
+        }
+    )
+
+points = series["train/loss"]
+assert [(p.step, p.value) for p in points] == [(2, 0.25), (1, 0.75)]
+```
+
+Pass `meta=record.meta` for a record so that custom types must name
+declared modules. Host logs omit `meta` and keep custom JSON as given.
+Use `writer=True` to reject keys differing only in ASCII case. Both modes
+reject changes in type or step presence for a key.
+
+`add` accepts a dictionary or a `molrec.metrics.MetricEvent`. Supply
+nonfinite scalars as `"NaN"`, `"Infinity"` or `"-Infinity"`. Each lookup
+returns a snapshot with scalar values decoded to Python floats.
+`points[0].model_dump(exclude_unset=True)` restores the logical JSON fields.
+For a JSON round trip, use
+`MetricEvent.model_validate_json(points[0].model_dump_json(exclude_unset=True))`
+after importing `MetricEvent` from `molrec.metrics`. This preserves nested
+custom values and tags, including integers beyond Python's default
+4,300-digit conversion limit. Custom values and tags must contain finite JSON,
+even after edits to nested lists or dictionaries. Serialization rejects
+nonfinite numbers in those fields. Raw `NaN` and infinity tokens are invalid
+even if a later field overwrites them. Nesting is subject to Python's
+recursion limit. Wall times retain their
+original spelling, including leap seconds such as `2017-01-01T00:59:60+01:00`.
+The shared timestamp validator checks the UTC insertion dates through
+December 2016. This API does no file I/O.
+
+### Reading and appending live metrics
+
+Use `MetricWal` for a local JSONL file. A record uses
+`metrics/metrics.jsonl` under its live root. Pass the record's `meta` (a `MetaModel`) to
+check custom types. For a host, pass the directory containing `artifacts`,
+such as `executions/<id>`. The default file is `artifacts/metrics.mlp.jsonl`.
+Supply a single filename stem to change it. This file is the host's only
+metrics store.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.model import MetaModel
+from molrec.metrics.wal import MetricWal
+
+event = dict(type="scalar", key="train/loss", step=1, wall_time="2026-08-04T12:00:00Z", value=0.5)
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    record = MetricWal.record(root / "run.mrec", meta=MetaModel())
+    host = MetricWal.host(root / "executions" / "1", stem="train")
+    for log in (record, host):
+        with log.writer() as writer:
+            writer.append(event)
+            writer.append(event | {"value": 0.25})
+        history = log.read()
+        assert history.lines == 2 and history.bytes == log.path.stat().st_size
+        assert [e.value for e in history.events] == [0.5, 0.25]
+        assert [e.value for e in history.series["train/loss"]] == [0.25]
+```
+
+Allow only one writer at a time. Opening it validates the complete history
+and removes any unterminated suffix. Each append flushes a compact UTF-8
+line for live readers. Reopen after an I/O failure. Both operations raise
+`ValueError` for corrupt complete lines. A reader ignores an unterminated
+suffix and returns empty history with `exists=False` for a missing file.
+Only spaces, tabs, CR and LF count as blank lines.
+The writer checks that it can replay each encoded line before appending it.
+If nested values or tags exhaust Python's recursion limit, validation raises
+`ValueError` and the append leaves the file and series unchanged. If replay
+fails on opening a writer, even the unterminated suffix stays intact.
+
+`line_ends` gives cumulative byte counts through each LF, including blank
+lines. `event_lines` gives the one-based line numbers of the events.
+
+### Closing and reopening record metrics
+
+`MetricWal` operates on the log alone. For an existing Zarr record, open
+`ZarrRecordCodec.metrics_writer(storage)` as the only writer. Each append
+is visible in the WAL. A flush or close also writes aligned scalar values,
+optional signed 64-bit steps and wall times, then publishes them with the
+catalog. You can keep appending after a flush. The writer keeps the log,
+including tags and custom events. Custom types must be declared in
+`meta.modules`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from molrec.core.bindings.zarr import ZarrRecordCodec, ZarrRecordStorage
+from molrec.core.model import RecordModel
+
+with TemporaryDirectory() as directory:
+    storage = ZarrRecordStorage(Path(directory) / "run.mrec")
+    codec = ZarrRecordCodec()
+    codec.write(RecordModel(meta={}, status={"state": "running"}), storage)
+    event = dict(
+        type="scalar", key="train/loss", step=1, wall_time="2026-08-04T12:00:00Z", value=0.5
+    )
+    with codec.metrics_writer(storage) as writer:
+        writer.append(event)
+        writer.flush()
+        writer.append(event | {"step": 2, "value": 0.25, "tags": {"run": 1}})
+        stored, live = codec.read(storage, reconciled=True)
+        assert stored.metrics.attributes["wal"]["lines"] == 1
+        assert [p.value for p in live.series["train/loss"]] == [0.5, 0.25]
+    stored, closed = codec.read(storage, reconciled=True)
+    assert stored.metrics.attributes["wal"]["lines"] == 2
+    assert closed.series["train/loss"][1].tags == {"run": 1}
+    assert not closed.truncated
+```
+
+By default `read(storage)` returns the stored record. With `reconciled=True`
+it also returns a view keyed by original series names. Both directory and
+packed records support these reads. Only directories support writing.
+Reading leaves the catalog untouched. Scalars come from the dense arrays
+through the watermark and from complete newer lines beyond it. Without
+dense series the WAL supplies the curves. Dense series without a watermark
+stand on their own. Tags and custom history require the intact log.
+When a writer opens dense series without a watermark, it adopts any
+existing WAL through its last complete line, even if the file is empty.
+For each unstepped series, the writer keeps tags only for positions already
+present in the dense array. Extra WAL entries, including those for a key
+with no dense array, cannot supply tags to later appends. New points start
+after the dense points. Adoption leaves `writer.truncated` false.
+
+If a covered log is missing or shorter than its watermark, the view reports
+`truncated=True` and uses only dense points. Reopening reports the loss on
+`writer.truncated` and repairs coverage before appending. A missing log
+loses its watermark until the next append.
+The catalog extension `molrec:wal_gaps` records each repaired or adopted
+prefix's line count, the next dense position for each unstepped series,
+and whether the log was truncated. If the log ends at or inside an
+adopted prefix, repair keeps the original limits on which points can
+receive tags. When two checkpoints share a line count, the first limits
+tags from surviving lines and the second tells later appends where to
+resume. This keeps surviving tags at their original positions even when
+values and times repeat. Stepped tags from before a truncation are omitted
+because a lost event could have replaced them. Tags themselves stay in the WAL.
+
+If publication stops between directory renames, the codec reads the
+previous snapshot and its appended log from `__molrec_metrics/metrics`
+inside the record. The next writer restores it before appending. Complete corrupt lines and
+misaligned columns raise `ValueError`. See [Metrics](spec/metrics.md#the-catalog).
 
 ## A collection in LMDB
 
